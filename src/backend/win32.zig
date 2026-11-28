@@ -1230,24 +1230,20 @@ pub fn createView(view: *root.View) root.Status {
     // Store view pointer in HWND user data
     _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(view)));
 
-    // Set title
-    const title = view.getViewString(.window_title);
-    if (title.len > 0) {
-        var buf: [256]u16 = undefined;
-        const n = std.unicode.utf8ToUtf16Le(&buf, title) catch 0;
-        if (n < buf.len) {
-            buf[n] = 0;
-            _ = SetWindowTextW(hwnd, buf[0..n :0]);
-        }
-    }
-
     view.handle = hwnd;
+    applyTitle(view);
     view.visible = view.parent != 0;
     view.style.mapped = view.visible;
     if (view.transient_parent != 0) {
         _ = setTransientParent(view, view.transient_parent);
     }
     return .success;
+}
+
+pub fn applyTitle(view: *root.View) void {
+    const title = std.unicode.utf8ToUtf16LeAllocZ(view.world.allocator, view.getViewString(.window_title)) catch return;
+    defer view.world.allocator.free(title);
+    _ = SetWindowTextW(view.handle.?, title);
 }
 
 fn configure(view: *root.View, width: i64, height: i64) void {

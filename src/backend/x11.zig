@@ -545,6 +545,7 @@ pub const WorldImpl = struct {
     wm_delete_window: Atom,
     a_clipboard: Atom,
     a_utf8_string: Atom,
+    a_net_wm_name: Atom,
     a_targets: Atom,
     a_zpugl_sel: Atom,
     // EWMH state atoms
@@ -595,6 +596,7 @@ fn getOrInitWorldImpl(world: *root.World) !*WorldImpl {
         .wm_delete_window = XInternAtom(display, "WM_DELETE_WINDOW", 0),
         .a_clipboard = XInternAtom(display, "CLIPBOARD", 0),
         .a_utf8_string = XInternAtom(display, "UTF8_STRING", 0),
+        .a_net_wm_name = XInternAtom(display, "_NET_WM_NAME", 0),
         .a_targets = XInternAtom(display, "TARGETS", 0),
         .a_zpugl_sel = XInternAtom(display, "ZPUGL_SELECTION", 0),
         .a_net_wm_state = XInternAtom(display, "_NET_WM_STATE", 0),
@@ -1555,16 +1557,8 @@ pub fn createView(view: *root.View) root.Status {
         _ = XSetWMProtocols(display, win, &proto, 1);
     }
 
-    // Window title
-    const title = view.getViewString(.window_title);
-    if (title.len > 0) {
-        // Stack-allocate null-terminated title
-        var buf: [256]u8 = undefined;
-        const n = @min(title.len, buf.len - 1);
-        @memcpy(buf[0..n], title[0..n]);
-        buf[n] = 0;
-        _ = XStoreName(display, win, buf[0..n :0]);
-    }
+    view.handle = @ptrFromInt(win);
+    applyTitle(view);
 
     // WM_CLASS hint (application_name + class_name)
     const app_name = view.world.getString(.application_name);
@@ -1606,7 +1600,6 @@ pub fn createView(view: *root.View) root.Status {
     if (view.parent != 0) _ = XMapWindow(display, win);
     _ = XFlush(display);
 
-    view.handle = @ptrFromInt(win);
     view.visible = view.parent != 0;
 
     if (impl.xim) |xim| {
@@ -1715,6 +1708,15 @@ pub fn setViewSize(view: *root.View, w: u32, h: u32) root.Status {
     _ = XResizeWindow(impl.display, win, @intCast(w), @intCast(h));
     _ = XFlush(impl.display);
     return .success;
+}
+
+pub fn applyTitle(view: *root.View) void {
+    const impl = getWorldImpl(view.world).?;
+    const win: Window = @intFromPtr(view.handle.?);
+    const title = view.getViewString(.window_title);
+    _ = XStoreName(impl.display, win, title);
+    _ = XChangeProperty(impl.display, win, impl.a_net_wm_name, impl.a_utf8_string, 8, PropModeReplace, title.ptr, @intCast(title.len));
+    _ = XFlush(impl.display);
 }
 
 pub fn getWindowPosition(view: *root.View) ?root.Point {

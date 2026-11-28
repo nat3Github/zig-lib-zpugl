@@ -259,15 +259,12 @@ pub fn createView(view: *root.View) root.Status {
     view.handle = @ptrFromInt(native);
     view.visible = view.parent != 0;
     _ = applySizeHints(view);
-    const title = view.getViewString(.window_title);
-    if (title.len > 0) {
-        var buf: [256]u8 = undefined;
-        const n = @min(title.len, buf.len - 1);
-        @memcpy(buf[0..n], title[0..n]);
-        buf[n] = 0;
-        zpugl_mac_set_title(native, buf[0..n :0]);
-    }
+    applyTitle(view);
     return .success;
+}
+
+pub fn applyTitle(view: *root.View) void {
+    zpugl_mac_set_title(@intFromPtr(view.handle.?), view.getViewString(.window_title));
 }
 
 pub fn realized(view: *root.View) void {

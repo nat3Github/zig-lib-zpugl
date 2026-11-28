@@ -605,7 +605,7 @@ pub const View = struct {
     hints: [hint_count]i32 = @splat(hint_dont_care),
     size_hints: [size_hint_count]Area = @splat(.{ .width = 0, .height = 0 }),
     pos_hints: [pos_hint_count]Point = @splat(.{ .x = std.math.minInt(i16), .y = std.math.minInt(i16) }),
-    strings: [string_hint_count]?[]u8 = @splat(null),
+    strings: [string_hint_count]?[:0]u8 = @splat(null),
     style: ViewStyleFlags = .{},
     last_configure: ConfigureEvent = .{ .x = 0, .y = 0, .width = 0, .height = 0, .style = .{} },
     occluded: bool = false,
@@ -791,11 +791,12 @@ pub const View = struct {
         const allocator = self.world.allocator;
         const idx = @backingInt(key);
         if (self.strings[idx]) |old| allocator.free(old);
-        self.strings[idx] = allocator.dupe(u8, value) catch return .no_memory;
+        self.strings[idx] = allocator.dupeSentinel(u8, value, 0) catch return .no_memory;
+        if (key == .window_title and self.handle != null and @hasDecl(backend, "applyTitle")) backend.applyTitle(self);
         return .success;
     }
 
-    pub fn getViewString(self: *View, key: StringHint) []const u8 {
+    pub fn getViewString(self: *View, key: StringHint) [:0]const u8 {
         return self.strings[@backingInt(key)] orelse "";
     }
 
