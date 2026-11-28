@@ -725,6 +725,10 @@ fn GetKeyStateToggled(vk: c_int) bool {
 
 // --- Virtual key → zpugl Key ---
 
+fn repeatIgnored(view: *root.View, lParam: LPARAM) bool {
+    return view.getHint(.ignore_key_repeat) == 1 and lParam & (1 << 30) != 0;
+}
+
 fn vkToKey(vk: WPARAM, lParam: LPARAM) u32 {
     const ext = (lParam >> 24) & 1 != 0;
     const scan: UINT = @intCast((lParam >> 16) & 0xFF);
@@ -997,11 +1001,13 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
         },
         WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP => {
             const press = msg == WM_KEYDOWN or msg == WM_SYSKEYDOWN;
+            if (press and repeatIgnored(view, lParam)) return 0;
             const ev: root.KeyEvent = .{ .time = now, .x = 0, .y = 0, .root_x = 0, .root_y = 0, .state = mods, .keycode = @intCast((lParam >> 16) & 0xFF), .key = vkToKey(wParam, lParam) };
             _ = common.dispatchEvent(view, &if (press) root.Event{ .key_press = ev } else root.Event{ .key_release = ev });
             return 0;
         },
         WM_CHAR => {
+            if (repeatIgnored(view, lParam)) return 0;
             const unit: u16 = @intCast(wParam & 0xFFFF);
             var cp: u32 = unit;
             if (world_impl) |wi| {

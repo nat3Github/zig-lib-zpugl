@@ -76,6 +76,11 @@ export fn zpugl_on_scroll(view_ptr: *anyopaque, time: f64, x: f64, y: f64, dx: f
     _ = common.dispatchEvent(view, &ev);
 }
 
+export fn zpugl_ignores_repeat(view_ptr: *anyopaque) bool {
+    const view: *root.View = @ptrCast(@alignCast(view_ptr));
+    return view.getHint(.ignore_key_repeat) == 1;
+}
+
 export fn zpugl_on_key(view_ptr: *anyopaque, press: bool, time: f64, x: f64, y: f64, keycode: u32, key: u32, mods: u32) void {
     const view: *root.View = @ptrCast(@alignCast(view_ptr));
     const state: root.Mods = @bitCast(mods);

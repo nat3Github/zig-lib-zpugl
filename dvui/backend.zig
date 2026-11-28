@@ -69,6 +69,7 @@ events: std.ArrayList(dvui.Event) = .empty,
 text_queue: std.ArrayList(TextChunk) = .empty,
 key_num: ?u16 = null,
 key_handled: bool = false,
+held: std.EnumSet(dvui.enums.Key) = .empty,
 allocator: std.mem.Allocator,
 mouse_x: f32 = 0,
 mouse_y: f32 = 0,
@@ -266,6 +267,7 @@ pub fn release(self: *Core) Parts {
 }
 
 fn deinitState(self: *Core) void {
+    self.held = .empty;
     if (self.win) |*w| w.deinit();
     self.events.deinit(self.allocator);
     self.text_queue.deinit(self.allocator);
@@ -436,11 +438,14 @@ fn onEvent(view: *zpugl.View, event: *const zpugl.Event) zpugl.Status {
         },
         .key_press => |ev| {
             const active = self.textInputActive();
+            const code = mapKey(ev.key);
+            const repeat = code != .unknown and self.held.contains(code);
             self.events.append(self.allocator, .{ .evt = .{ .key = .{
-                .code = mapKey(ev.key),
-                .action = .down,
+                .code = code,
+                .action = if (repeat) .repeat else .down,
                 .mod = mapMods(ev.state),
             } } }) catch return .no_memory;
+            if (code != .unknown) self.held.insert(code);
             const r = self.repaint orelse return .success;
             if (self.in_frame) return .success;
             self.key_handled = false;
@@ -450,11 +455,22 @@ fn onEvent(view: *zpugl.View, event: *const zpugl.Event) zpugl.Status {
             return if (self.key_handled or active) .success else .failure;
         },
         .key_release => |ev| {
+            const code = mapKey(ev.key);
+            self.held.remove(code);
             self.events.append(self.allocator, .{ .evt = .{ .key = .{
-                .code = mapKey(ev.key),
+                .code = code,
                 .action = .up,
                 .mod = mapMods(ev.state),
             } } }) catch {};
+        },
+        .focus_out => {
+            var it = self.held.iterator();
+            while (it.next()) |code| self.events.append(self.allocator, .{ .evt = .{ .key = .{
+                .code = code,
+                .action = .up,
+                .mod = .none,
+            } } }) catch {};
+            self.held = .empty;
         },
         .text => |ev| {
             const len = std.mem.indexOfScalar(u8, &ev.string, 0) orelse ev.string.len;

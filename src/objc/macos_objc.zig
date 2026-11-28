@@ -60,6 +60,7 @@ extern fn zpugl_on_button(view_ptr: *anyopaque, press: bool, time: f64, x: f64, 
 extern fn zpugl_on_motion(view_ptr: *anyopaque, time: f64, x: f64, y: f64, mods: u32) void;
 extern fn zpugl_on_scroll(view_ptr: *anyopaque, time: f64, x: f64, y: f64, dx: f64, dy: f64, mods: u32) void;
 extern fn zpugl_on_key(view_ptr: *anyopaque, press: bool, time: f64, x: f64, y: f64, keycode: u32, key: u32, mods: u32) void;
+extern fn zpugl_ignores_repeat(view_ptr: *anyopaque) bool;
 extern fn zpugl_on_text(view_ptr: *anyopaque, time: f64, x: f64, y: f64, keycode: u32, character: u32, str: [*:0]const u8, mods: u32) void;
 extern fn zpugl_on_focus(view_ptr: *anyopaque, gained: bool, mode: u32) void;
 extern fn zpugl_on_pointer_cross(view_ptr: *anyopaque, entered: bool, time: f64, x: f64, y: f64, mods: u32, mode: u32) void;
@@ -428,6 +429,7 @@ fn impKeyDown(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     const keycode = ev.msgSend(u16, "keyCode", .{});
     const k = keyFromEvent(ev);
     const zp = ivarPtr(self) orelse return;
+    if (zpugl_ignores_repeat(zp) and ev.msgSend(bool, "isARepeat", .{})) return;
     zpugl_on_key(zp, true, time, 0, 0, keycode, k.key, modsFromFlags(flags));
     const ctx_id = c.object_getIvar(self, c.object_getInstanceVariable(self, "textInputContext", null));
     if (ctx_id != null) {

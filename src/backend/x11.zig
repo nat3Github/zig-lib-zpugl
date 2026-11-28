@@ -393,6 +393,7 @@ pub const PFNGLXCREATECONTEXTATTRIBSARBPROC = *const fn (
 
 pub extern fn XOpenDisplay(name: ?[*:0]const u8) ?*Display;
 pub extern fn XInitThreads() c_int;
+pub extern fn XkbSetDetectableAutoRepeat(display: *Display, detectable: c_int, supported: ?*c_int) c_int;
 pub extern fn XCloseDisplay(display: *Display) c_int;
 pub extern fn XFlush(display: *Display) c_int;
 pub extern fn XSync(display: *Display, discard: Bool_x) c_int;
@@ -575,6 +576,7 @@ pub const WorldImpl = struct {
     screen: c_int = 0,
     xim: ?XIM = null,
     xic_map: std.AutoHashMapUnmanaged(Window, XIC) = .{},
+    held: std.StaticBitSet(256) = .empty,
 };
 
 fn getWorldImpl(world: *root.World) ?*WorldImpl {
@@ -616,6 +618,7 @@ fn getOrInitWorldImpl(world: *root.World) !*WorldImpl {
         .a_pugl_client_msg = XInternAtom(display, "_PUGL_CLIENT_MSG", 0),
         .screen = XDefaultScreen(display),
     };
+    _ = XkbSetDetectableAutoRepeat(display, 1, null);
     impl.xim = XOpenIM(display, null, null, null);
     world.impl = impl;
     return impl;
@@ -851,10 +854,14 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
             _ = common.dispatchEvent(view, &root.Event{ .focus_in = .{ .mode = mode } });
         },
         FocusOut => {
+            impl.held = .empty;
             const mode: root.CrossingMode = @fromBackingInt(@intCast(@min(@as(u32, @intCast(@max(xev.focus.mode, 0))), 2)));
             _ = common.dispatchEvent(view, &root.Event{ .focus_out = .{ .mode = mode } });
         },
         KeyPress, KeyRelease => {
+            const was_held = impl.held.isSet(xev.key.keycode);
+            impl.held.setValue(xev.key.keycode, xev.type == KeyPress);
+            if (xev.type == KeyPress and was_held and view.getHint(.ignore_key_repeat) == 1) return;
             var sym: KeySym = 0;
             var buf: [8]u8 = @splat(0);
             const win_key: Window = @intCast(xev.any.window);
