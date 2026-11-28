@@ -577,6 +577,7 @@ pub const WorldImpl = struct {
     xim: ?XIM = null,
     xic_map: std.AutoHashMapUnmanaged(Window, XIC) = .{},
     held: std.StaticBitSet(256) = .empty,
+    expose: ?struct { win: usize, x0: c_int, y0: c_int, x1: c_int, y1: c_int } = null,
 };
 
 fn getWorldImpl(world: *root.World) ?*WorldImpl {
@@ -728,14 +729,25 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
             // Only dispatch on last expose in sequence (count == 0)
             var attrs: XWindowAttributes = undefined;
             const viewable = XGetWindowAttributes(display, @intCast(win_id), &attrs) != 0 and attrs.map_state == IsViewable;
-            if (xev.expose.count == 0 and viewable) {
-                const ev = root.Event{ .expose = .{
-                    .x = @intCast(xev.expose.x),
-                    .y = @intCast(xev.expose.y),
-                    .width = @intCast(@min(xev.expose.width, std.math.maxInt(u16))),
-                    .height = @intCast(@min(xev.expose.height, std.math.maxInt(u16))),
-                } };
-                _ = common.dispatchEvent(view, &ev);
+            const e = &xev.expose;
+            var acc = if (impl.expose) |a| if (a.win == win_id) a else null else null;
+            if (acc) |*a| {
+                a.x0 = @min(a.x0, e.x);
+                a.y0 = @min(a.y0, e.y);
+                a.x1 = @max(a.x1, e.x + e.width);
+                a.y1 = @max(a.y1, e.y + e.height);
+            } else acc = .{ .win = win_id, .x0 = e.x, .y0 = e.y, .x1 = e.x + e.width, .y1 = e.y + e.height };
+            impl.expose = acc;
+            if (e.count == 0) {
+                impl.expose = null;
+                const a = acc.?;
+                std.debug.assert(a.x1 >= a.x0 and a.y1 >= a.y0);
+                if (viewable) _ = common.dispatchEvent(view, &.{ .expose = .{
+                    .x = @intCast(a.x0),
+                    .y = @intCast(a.y0),
+                    .width = @intCast(@min(a.x1 - a.x0, std.math.maxInt(u16))),
+                    .height = @intCast(@min(a.y1 - a.y0, std.math.maxInt(u16))),
+                } });
             }
         },
         ConfigureNotify => {
@@ -1854,6 +1866,7 @@ pub fn unwatchFD(world: *root.World, fd: c_int) root.Status {
 pub fn obscureView(view: *root.View) root.Status {
     const impl = getWorldImpl(view.world) orelse return .bad_call;
     const win: Window = @intFromPtr(view.handle orelse return .bad_call);
+    const size = view.size_hints[@backingInt(root.SizeHint.current_size)];
     var ev = XEvent{ .expose = .{
         .type = Expose_ev,
         .serial = 0,
@@ -1862,8 +1875,8 @@ pub fn obscureView(view: *root.View) root.Status {
         .window = win,
         .x = 0,
         .y = 0,
-        .width = 0,
-        .height = 0,
+        .width = size.width,
+        .height = size.height,
         .count = 0,
     } };
     _ = XSendEvent(impl.display, win, 0, ExposureMask, &ev);
