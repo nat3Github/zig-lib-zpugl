@@ -97,6 +97,7 @@ pub const PIXELFORMATDESCRIPTOR = extern struct {
 // Window messages
 const WM_DESTROY = 0x0002;
 const WM_SIZE = 0x0005;
+const WM_MOVE = 0x0003;
 const WM_SHOWWINDOW = 0x0018;
 const SIZE_MINIMIZED = 1;
 const WM_PAINT = 0x000F;
@@ -272,6 +273,7 @@ extern "user32" fn IsWindowVisible(hWnd: HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetAncestor(hWnd: HWND, flags: UINT) callconv(.winapi) HWND;
 const GA_ROOT: UINT = 2;
 pub extern "user32" fn GetClientRect(hWnd: HWND, lpRect: *RECT) callconv(.winapi) BOOL;
+pub extern "user32" fn MapWindowPoints(from: HWND, to: HWND, points: *POINT, count: u32) callconv(.winapi) i32;
 pub extern "user32" fn InvalidateRect(hWnd: HWND, lpRect: ?*const RECT, bErase: BOOL) callconv(.winapi) BOOL;
 pub extern "user32" fn BeginPaint(hWnd: HWND, lpPaint: *anyopaque) callconv(.winapi) HDC;
 pub extern "user32" fn EndPaint(hWnd: HWND, lpPaint: *anyopaque) callconv(.winapi) BOOL;
@@ -849,6 +851,12 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
             configure(view, @intCast(lParam & 0xFFFF), @intCast((lParam >> 16) & 0xFFFF));
             return 0;
         },
+        WM_MOVE => {
+            var rc: RECT = undefined;
+            _ = GetClientRect(hwnd, &rc);
+            configure(view, rc.right - rc.left, rc.bottom - rc.top);
+            return 0;
+        },
         WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE => {
             view.style.resizing = msg == WM_ENTERSIZEMOVE;
             _ = common.dispatchEvent(view, &if (view.style.resizing) root.Event{ .loop_enter = {} } else root.Event{ .loop_leave = {} });
@@ -1250,7 +1258,11 @@ fn configure(view: *root.View, width: i64, height: i64) void {
     const w: u16 = @intCast(@min(width, std.math.maxInt(u16)));
     const h: u16 = @intCast(@min(height, std.math.maxInt(u16)));
     view.size_hints[@backingInt(root.SizeHint.current_size)] = .{ .width = w, .height = h };
-    _ = common.dispatchEvent(view, &.{ .configure = .{ .x = 0, .y = 0, .width = w, .height = h, .style = view.style } });
+    var p: POINT = .{ .x = 0, .y = 0 };
+    _ = MapWindowPoints(view.handle.?, if (view.parent != 0) @ptrFromInt(view.parent) else null, &p, 1);
+    const x: root.Coord = @intCast(std.math.clamp(p.x, std.math.minInt(root.Coord), std.math.maxInt(root.Coord)));
+    const y: root.Coord = @intCast(std.math.clamp(p.y, std.math.minInt(root.Coord), std.math.maxInt(root.Coord)));
+    _ = common.dispatchEvent(view, &.{ .configure = .{ .x = x, .y = y, .width = w, .height = h, .style = view.style } });
 }
 
 pub fn realized(view: *root.View) void {

@@ -608,6 +608,7 @@ pub const View = struct {
     strings: [string_hint_count]?[:0]u8 = @splat(null),
     style: ViewStyleFlags = .{},
     last_configure: ConfigureEvent = .{ .x = 0, .y = 0, .width = 0, .height = 0, .style = .{} },
+    configured: bool = false,
     occluded: bool = false,
     visible: bool = false,
     gl_context: usize = 0,
@@ -726,6 +727,7 @@ pub const View = struct {
         backend.destroyView(self);
         self.handle = null;
         self.visible = false;
+        self.configured = false;
     }
 
     pub fn show(self: *View, command: ShowCommand) Status {
@@ -775,6 +777,12 @@ pub const View = struct {
     }
 
     pub fn getPositionHint(self: *View, hint: PositionHint) Point {
+        if (hint == .current_position) {
+            if (self.configured) return .{ .x = self.last_configure.x, .y = self.last_configure.y };
+            const d = self.pos_hints[@backingInt(PositionHint.default_position)];
+            const valid = d.x != std.math.minInt(Coord) and d.x != std.math.maxInt(Coord) and d.y != std.math.minInt(Coord) and d.y != std.math.maxInt(Coord);
+            return if (valid) d else .{ .x = 0, .y = 0 };
+        }
         return self.pos_hints[@backingInt(hint)];
     }
 
@@ -1044,7 +1052,10 @@ pub const common = struct {
     }
 
     pub fn dispatchEvent(view: *View, event: *const Event) Status {
-        if (event.* == .configure) view.last_configure = event.configure;
+        if (event.* == .configure) {
+            view.last_configure = event.configure;
+            view.configured = true;
+        }
         switch (event.*) {
             inline .key_press, .key_release => |k, tag| {
                 const state = filterMods(k.state, k.key);
@@ -1186,7 +1197,9 @@ test "unrealized views return bad_call" {
     try std.testing.expectEqual(Status.failure, view.setSizeHint(.current_size, 10, 10));
     try std.testing.expectEqual(Area{ .width = 0, .height = 0 }, view.getSizeHint(.current_size));
     try std.testing.expectEqual(Status.failure, view.setPositionHint(.current_position, 10, 10));
-    try std.testing.expectEqual(view.getPositionHint(.default_position), view.getPositionHint(.current_position));
+    try std.testing.expectEqual(Point{ .x = 0, .y = 0 }, view.getPositionHint(.current_position));
+    try std.testing.expectEqual(Status.success, view.setPositionHint(.default_position, 10, 20));
+    try std.testing.expectEqual(Point{ .x = 10, .y = 20 }, view.getPositionHint(.current_position));
 }
 
 test "unrealize without realize" {

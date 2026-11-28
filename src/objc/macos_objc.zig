@@ -237,7 +237,22 @@ fn windowState(self: c.id) u32 {
 fn sendConfigure(self: c.id, changed_only: bool) void {
     const p = ivarPtr(self) orelse return;
     const f = objFromId(self).msgSend(NSRect, "frame", .{});
-    zpugl_on_configure(p, std.math.lossyCast(i16, f.origin.x), std.math.lossyCast(i16, f.origin.y), std.math.lossyCast(u16, f.size.width), std.math.lossyCast(u16, f.size.height), windowState(self), changed_only);
+    var x = f.origin.x;
+    var y = f.origin.y;
+    if (ownWindow(@intFromPtr(self))) |win| {
+        const content = win.msgSend(NSRect, "contentRectForFrameRect:", .{win.msgSend(NSRect, "frame", .{})});
+        x = content.origin.x;
+        y = primaryScreenHeight() - content.origin.y - content.size.height;
+    } else if (objFromId(self).msgSend(c.id, "superview", .{})) |sv| {
+        const superview = objFromId(sv);
+        if (!superview.msgSend(bool, "isFlipped", .{})) y = superview.msgSend(NSRect, "bounds", .{}).size.height - f.origin.y - f.size.height;
+    }
+    zpugl_on_configure(p, std.math.lossyCast(i16, x), std.math.lossyCast(i16, y), std.math.lossyCast(u16, f.size.width), std.math.lossyCast(u16, f.size.height), windowState(self), changed_only);
+}
+
+fn impSetFrameOrigin(self: c.id, _: c.SEL, origin: NSPoint) callconv(.c) void {
+    objFromId(self).msgSendSuper(nsView(), void, "setFrameOrigin:", .{origin});
+    sendConfigure(self, false);
 }
 
 fn impWindowStateChanged(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
@@ -855,6 +870,7 @@ fn ensureViewClass() objc.Class {
     std.debug.assert(cls.addMethod("windowShouldClose:", impWindowShouldClose));
     std.debug.assert(cls.addMethod("windowDidMiniaturize:", impWindowStateChanged));
     std.debug.assert(cls.addMethod("windowDidDeminiaturize:", impWindowStateChanged));
+    std.debug.assert(cls.addMethod("windowDidMove:", impWindowStateChanged));
     std.debug.assert(cls.addMethod("windowWillStartLiveResize:", impWindowWillStartLiveResize));
     std.debug.assert(cls.addMethod("windowDidEndLiveResize:", impWindowDidEndLiveResize));
     std.debug.assert(cls.addMethod("windowWillResize:toSize:", impWindowWillResize));
@@ -863,6 +879,7 @@ fn ensureViewClass() objc.Class {
     std.debug.assert(cls.addMethod("zpuglOcclusionChanged:", impOcclusionChanged));
     std.debug.assert(cls.addMethod("drawRect:", impDrawRect));
     std.debug.assert(cls.addMethod("setFrameSize:", impSetFrameSize));
+    std.debug.assert(cls.addMethod("setFrameOrigin:", impSetFrameOrigin));
     std.debug.assert(cls.addMethod("mouseDown:", impMouseDown));
     std.debug.assert(cls.addMethod("mouseUp:", impMouseUp));
     std.debug.assert(cls.addMethod("rightMouseDown:", impRightMouseDown));

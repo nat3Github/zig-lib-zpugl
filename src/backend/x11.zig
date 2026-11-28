@@ -756,9 +756,10 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
             const w: u16 = @intCast(@min(xev.configure.width, std.math.maxInt(u16)));
             const h: u16 = @intCast(@min(xev.configure.height, std.math.maxInt(u16)));
             view.size_hints[@backingInt(root.SizeHint.current_size)] = .{ .width = w, .height = h };
+            const p = position(display, view, xev.configure.x, xev.configure.y);
             const ev = root.Event{ .configure = .{
-                .x = @intCast(xev.configure.x),
-                .y = @intCast(xev.configure.y),
+                .x = p.x,
+                .y = p.y,
                 .width = w,
                 .height = h,
                 .style = view.style,
@@ -1660,7 +1661,16 @@ pub fn realized(view: *root.View) void {
     const w: u16 = @intCast(@min(attrs.width, std.math.maxInt(u16)));
     const h: u16 = @intCast(@min(attrs.height, std.math.maxInt(u16)));
     view.size_hints[@backingInt(root.SizeHint.current_size)] = .{ .width = w, .height = h };
-    _ = common.dispatchEvent(view, &.{ .configure = .{ .x = @intCast(attrs.x), .y = @intCast(attrs.y), .width = w, .height = h, .style = view.style } });
+    const p = position(impl.display, view, attrs.x, attrs.y);
+    _ = common.dispatchEvent(view, &.{ .configure = .{ .x = p.x, .y = p.y, .width = w, .height = h, .style = view.style } });
+}
+
+fn position(display: *Display, view: *root.View, x: c_int, y: c_int) root.Point {
+    var rx = x;
+    var ry = y;
+    var child: Window = 0;
+    if (view.parent == 0) _ = XTranslateCoordinates(display, @intFromPtr(view.handle.?), XDefaultRootWindow(display), 0, 0, &rx, &ry, &child);
+    return .{ .x = @intCast(std.math.clamp(rx, std.math.minInt(root.Coord), std.math.maxInt(root.Coord))), .y = @intCast(std.math.clamp(ry, std.math.minInt(root.Coord), std.math.maxInt(root.Coord))) };
 }
 
 pub fn destroyView(view: *root.View) void {
