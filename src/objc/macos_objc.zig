@@ -230,8 +230,25 @@ fn impSetFrameSize(self: c.id, _: c.SEL, new_size: NSSize) callconv(.c) void {
 
 fn windowState(self: c.id) u32 {
     const win = ownWindow(@intFromPtr(self)) orelse return 0;
-    const flags: ViewStyleFlags = .{ .mapped = win.msgSend(bool, "isVisible", .{}), .hidden = win.msgSend(bool, "isMiniaturized", .{}) };
+    const level = win.msgSend(NSInteger, "level", .{});
+    const fullscreen = (win.msgSend(NSUInteger, "styleMask", .{}) & NSWindowStyleMaskFullScreen) != 0;
+    const zoomed = !fullscreen and win.msgSend(bool, "isZoomed", .{});
+    const flags: ViewStyleFlags = .{
+        .mapped = win.msgSend(bool, "isVisible", .{}),
+        .hidden = win.msgSend(bool, "isMiniaturized", .{}),
+        .above = level > NSNormalWindowLevel,
+        .below = level < NSNormalWindowLevel,
+        .tall = zoomed,
+        .wide = zoomed,
+        .fullscreen = fullscreen,
+    };
     return @bitCast(flags);
+}
+
+export fn zpugl_mac_view_style(native: usize) u32 {
+    const pool = objc.AutoreleasePool.init();
+    defer pool.deinit();
+    return windowState(@ptrFromInt(native));
 }
 
 fn sendConfigure(self: c.id, changed_only: bool) void {
@@ -1470,6 +1487,7 @@ export fn zpugl_mac_set_view_style(native: usize, flags: u32) void {
     if (f.hidden != win.msgSend(bool, "isMiniaturized", .{})) win.msgSend(void, if (f.hidden) "miniaturize:" else "deminiaturize:", .{@as(c.id, null)});
     const is_fs = (win.msgSend(NSUInteger, "styleMask", .{}) & NSWindowStyleMaskFullScreen) != 0;
     if (f.fullscreen != is_fs) win.msgSend(void, "toggleFullScreen:", .{@as(c.id, null)});
+    if ((f.tall and f.wide) != win.msgSend(bool, "isZoomed", .{})) win.msgSend(void, "zoom:", .{@as(c.id, null)});
     if (f.demanding) _ = nsApp().msgSend(NSInteger, "requestUserAttention:", .{@as(NSUInteger, 10)});
 }
 

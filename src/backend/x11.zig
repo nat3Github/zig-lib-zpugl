@@ -995,7 +995,10 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
         },
         MapNotify, UnmapNotify => common.dispatchStyle(view, xev.type == MapNotify, view.style.hidden),
         VisibilityNotify => common.dispatchOccluded(view, xev.visibility.state == VisibilityFullyObscured),
-        PropertyNotify_ev => if (xev.property.atom == impl.a_net_wm_state) common.dispatchStyle(view, view.style.mapped, hasState(impl, @intCast(win_id), impl.a_net_wm_state_hidden)),
+        PropertyNotify_ev => if (xev.property.atom == impl.a_net_wm_state) {
+            view.style.hidden = hasState(impl, @intCast(win_id), impl.a_net_wm_state_hidden);
+            common.restyle(view);
+        },
         SelectionClear_ev => {
             // Lost ownership: free owned data
             if (impl.clipboard.owned_mime) |m| world.allocator.free(m);
@@ -1768,71 +1771,69 @@ pub fn isOccluded(view: *root.View) bool {
     return view.occluded or attrs.map_state != IsViewable;
 }
 
-fn hasState(impl: *WorldImpl, win: Window, atom: Atom) bool {
+fn wmState(impl: *WorldImpl, win: Window, buf: *[64]Atom) []const Atom {
     var actual_type: Atom = 0;
     var actual_format: c_int = 0;
     var nitems: c_ulong = 0;
     var bytes_after: c_ulong = 0;
     var data: [*]u8 = undefined;
-    if (XGetWindowProperty(impl.display, win, impl.a_net_wm_state, 0, 64, 0, XA_ATOM, &actual_type, &actual_format, &nitems, &bytes_after, &data) != 0) return false;
-    if (actual_type == 0) return false;
+    if (XGetWindowProperty(impl.display, win, impl.a_net_wm_state, 0, buf.len, 0, XA_ATOM, &actual_type, &actual_format, &nitems, &bytes_after, &data) != 0) return &.{};
+    if (actual_type == 0) return &.{};
     defer _ = XFree(@ptrCast(data));
-    if (actual_type != XA_ATOM) return false;
+    if (actual_type != XA_ATOM) return &.{};
     const atoms: [*]const Atom = @ptrCast(@alignCast(data));
-    return std.mem.findScalar(Atom, atoms[0..nitems], atom) != null;
+    @memcpy(buf[0..nitems], atoms[0..nitems]);
+    return buf[0..nitems];
+}
+
+fn hasState(impl: *WorldImpl, win: Window, atom: Atom) bool {
+    var buf: [64]Atom = undefined;
+    return std.mem.findScalar(Atom, wmState(impl, win, &buf), atom) != null;
+}
+
+const state_atoms = .{
+    .{ "modal", "a_net_wm_state_modal" },
+    .{ "above", "a_net_wm_state_above" },
+    .{ "below", "a_net_wm_state_below" },
+    .{ "hidden", "a_net_wm_state_hidden" },
+    .{ "tall", "a_net_wm_state_maximized_vert" },
+    .{ "wide", "a_net_wm_state_maximized_horz" },
+    .{ "fullscreen", "a_net_wm_state_fullscreen" },
+    .{ "demanding", "a_net_wm_state_demands_attention" },
+};
+
+pub fn osStyle(view: *root.View) root.ViewStyleFlags {
+    var flags: root.ViewStyleFlags = .{};
+    const impl = getWorldImpl(view.world) orelse return flags;
+    var buf: [64]Atom = undefined;
+    const state = wmState(impl, @intFromPtr(view.handle.?), &buf);
+    inline for (state_atoms) |p| @field(flags, p[0]) = std.mem.findScalar(Atom, state, @field(impl, p[1])) != null;
+    return flags;
 }
 
 pub fn setViewStyle(view: *root.View, flags: root.ViewStyleFlags) root.Status {
     const impl = getWorldImpl(view.world) orelse return .bad_call;
     const win: Window = @intFromPtr(view.handle orelse return .bad_call);
     const display = impl.display;
-    const old = view.style;
+    const old = view.last_configure.style;
     const root_win = XDefaultRootWindow(display);
-
-    const Pair = struct { mask: u32, atom: Atom };
-    const pairs = [_]Pair{
-        .{ .mask = @as(u32, 1) << 1, .atom = impl.a_net_wm_state_modal }, // modal
-        .{ .mask = @as(u32, 1) << 2, .atom = impl.a_net_wm_state_above }, // above
-        .{ .mask = @as(u32, 1) << 3, .atom = impl.a_net_wm_state_below }, // below
-        .{ .mask = @as(u32, 1) << 4, .atom = impl.a_net_wm_state_hidden }, // hidden
-        .{ .mask = @as(u32, 1) << 5, .atom = impl.a_net_wm_state_maximized_vert }, // tall
-        .{ .mask = @as(u32, 1) << 6, .atom = impl.a_net_wm_state_maximized_horz }, // wide
-        .{ .mask = @as(u32, 1) << 7, .atom = impl.a_net_wm_state_fullscreen }, // fullscreen
-        .{ .mask = @as(u32, 1) << 9, .atom = impl.a_net_wm_state_demands_attention }, // demanding
-    };
-
-    const old_bits: u32 = @bitCast(old);
-    const new_bits: u32 = @bitCast(flags);
-
-    for (pairs) |p| {
-        const old_v = (old_bits & p.mask) != 0;
-        const new_v = (new_bits & p.mask) != 0;
-        if (old_v == new_v) continue;
-        if (p.atom == impl.a_net_wm_state_hidden) {
+    inline for (state_atoms) |p| if (@field(old, p[0]) != @field(flags, p[0])) {
+        if (comptime std.mem.eql(u8, p[0], "hidden")) {
             _ = XIconifyWindow(display, win, impl.screen);
-            continue;
+        } else {
+            var ev = XEvent{ .client = .{
+                .type = ClientMessage_ev,
+                .serial = 0,
+                .send_event = 1,
+                .display = display,
+                .window = win,
+                .message_type = impl.a_net_wm_state,
+                .format = 32,
+                .data = .{ .l = .{ if (@field(flags, p[0])) WM_STATE_ADD else WM_STATE_REMOVE, @intCast(@field(impl, p[1])), 0, 1, 0 } },
+            } };
+            if (XSendEvent(display, root_win, 0, SubstructureNotifyMask | SubstructureRedirectMask, &ev) == 0) return .unknown_error;
         }
-        var ev = XEvent{ .client = .{
-            .type = ClientMessage_ev,
-            .serial = 0,
-            .send_event = 1,
-            .display = display,
-            .window = win,
-            .message_type = impl.a_net_wm_state,
-            .format = 32,
-            .data = .{ .l = .{
-                if (new_v) WM_STATE_ADD else WM_STATE_REMOVE,
-                @intCast(p.atom),
-                0,
-                1,
-                0,
-            } },
-        } };
-        if (XSendEvent(display, root_win, 0, SubstructureNotifyMask | SubstructureRedirectMask, &ev) == 0) {
-            return .unknown_error;
-        }
-    }
-    view.style = common.keepState(view.style, flags);
+    };
     _ = XFlush(display);
     return .success;
 }

@@ -269,6 +269,14 @@ pub extern "user32" fn SetWindowPos(hWnd: HWND, hWndInsertAfter: HWND, x: c_int,
 pub extern "user32" fn GetWindowRect(hWnd: HWND, lpRect: *RECT) callconv(.winapi) BOOL;
 pub extern "user32" fn MonitorFromRect(lprc: *const RECT, dwFlags: DWORD) callconv(.winapi) ?*anyopaque;
 pub extern "user32" fn IsIconic(hWnd: HWND) callconv(.winapi) BOOL;
+extern "user32" fn IsZoomed(hWnd: HWND) callconv(.winapi) BOOL;
+const WINDOWPLACEMENT = extern struct { length: UINT = @sizeOf(WINDOWPLACEMENT), flags: UINT = 0, showCmd: UINT = 0, min: POINT = .{ .x = 0, .y = 0 }, max: POINT = .{ .x = 0, .y = 0 }, normal: RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 } };
+extern "user32" fn GetWindowPlacement(hWnd: HWND, lpwndpl: *WINDOWPLACEMENT) callconv(.winapi) BOOL;
+extern "user32" fn SetWindowPlacement(hWnd: HWND, lpwndpl: *const WINDOWPLACEMENT) callconv(.winapi) BOOL;
+pub const MONITORINFO = extern struct { size: DWORD = @sizeOf(MONITORINFO), monitor: RECT = undefined, work: RECT = undefined, flags: DWORD = 0 };
+pub extern "user32" fn MonitorFromWindow(hwnd: HWND, dwFlags: DWORD) callconv(.winapi) ?*anyopaque;
+pub extern "user32" fn GetMonitorInfoW(hMonitor: ?*anyopaque, lpmi: *MONITORINFO) callconv(.winapi) BOOL;
+const MONITOR_DEFAULTTONEAREST: DWORD = 2;
 extern "user32" fn IsWindowVisible(hWnd: HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetAncestor(hWnd: HWND, flags: UINT) callconv(.winapi) HWND;
 const GA_ROOT: UINT = 2;
@@ -503,6 +511,7 @@ pub const ViewImpl = struct {
     cursor: HCURSOR = null,
     text_edit: HWND = null,
     text_active: bool = false,
+    fullscreen: ?struct { style: DWORD, placement: WINDOWPLACEMENT } = null,
 };
 
 // Hosts such as REAPER keep Space and other shortcuts for themselves unless the
@@ -1367,8 +1376,33 @@ pub fn setViewStyle(view: *root.View, flags: root.ViewStyleFlags) root.Status {
         _ = FlashWindow(hwnd, 1);
     }
     if (flags.hidden != (IsIconic(hwnd) != 0)) _ = ShowWindow(hwnd, if (flags.hidden) SW_SHOWMINIMIZED else SW_RESTORE);
-    view.style = common.keepState(view.style, flags);
+    if (view.parent != 0 or flags.hidden) return .success;
+    const vi = getOrInitViewImpl(view) orelse return .unknown_error;
+    if (flags.fullscreen and vi.fullscreen == null) {
+        var saved: @TypeOf(vi.fullscreen.?) = .{ .style = getWindowStyle(hwnd), .placement = .{} };
+        if (GetWindowPlacement(hwnd, &saved.placement) == 0) return .unknown_error;
+        var info: MONITORINFO = .{};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info) == 0) return .unknown_error;
+        vi.fullscreen = saved;
+        _ = SetWindowLongPtrW(hwnd, GWL_STYLE, @bitCast(@as(usize, saved.style & ~WS_OVERLAPPEDWINDOW)));
+        const m = info.monitor;
+        _ = SetWindowPos(hwnd, null, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    } else if (!flags.fullscreen) if (vi.fullscreen) |saved| {
+        vi.fullscreen = null;
+        _ = SetWindowLongPtrW(hwnd, GWL_STYLE, @bitCast(@as(usize, saved.style)));
+        _ = SetWindowPlacement(hwnd, &saved.placement);
+        _ = SetWindowPos(hwnd, null, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    };
+    if (vi.fullscreen == null and (flags.tall and flags.wide) != (IsZoomed(hwnd) != 0)) _ = ShowWindow(hwnd, if (flags.tall and flags.wide) SW_MAXIMIZE else SW_RESTORE);
     return .success;
+}
+
+pub fn osStyle(view: *root.View) root.ViewStyleFlags {
+    const hwnd = view.handle.?;
+    const ex = getWindowExStyle(hwnd);
+    const fullscreen = if (view.impl) |p| @as(*ViewImpl, @ptrCast(@alignCast(p))).fullscreen != null else false;
+    const maximized = !fullscreen and IsZoomed(hwnd) != 0;
+    return .{ .modal = ex & WS_EX_DLGMODALFRAME != 0, .above = ex & WS_EX_TOPMOST != 0, .tall = maximized, .wide = maximized, .fullscreen = fullscreen };
 }
 
 extern "dwmapi" fn DwmGetWindowAttribute(hwnd: HWND, attribute: DWORD, value: *anyopaque, size: DWORD) callconv(.winapi) i32;

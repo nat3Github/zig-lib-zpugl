@@ -686,9 +686,12 @@ pub fn stopTimer(world: *root.World, view: *root.View, id: usize) root.Status {
     return .unsupported;
 }
 
-pub fn setViewStyle(view: *root.View, flags: root.ViewStyleFlags) root.Status {
-    view.style = common.keepState(view.style, flags);
+pub fn setViewStyle(_: *root.View, _: root.ViewStyleFlags) root.Status {
     return .success;
+}
+
+pub fn osStyle(_: *root.View) root.ViewStyleFlags {
+    return .{};
 }
 
 pub fn applySizeHints(view: *root.View) root.Status {

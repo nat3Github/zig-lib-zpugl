@@ -555,9 +555,12 @@ pub fn setCursor(_: *root.View, _: root.Cursor) root.Status {
     return .success;
 }
 
-pub fn setViewStyle(view: *root.View, flags: root.ViewStyleFlags) root.Status {
-    view.style = common.keepState(view.style, flags);
+pub fn setViewStyle(_: *root.View, _: root.ViewStyleFlags) root.Status {
     return .success;
+}
+
+pub fn osStyle(_: *root.View) root.ViewStyleFlags {
+    return .{};
 }
 
 pub fn applySizeHints(_: *root.View) root.Status {

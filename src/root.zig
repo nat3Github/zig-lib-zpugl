@@ -814,11 +814,13 @@ pub const View = struct {
 
     pub fn setViewStyle(self: *View, flags: ViewStyleFlags) Status {
         if (self.handle == null) return .bad_call;
-        return backend.setViewStyle(self, flags);
+        const status = backend.setViewStyle(self, flags);
+        if (status == .success) common.restyle(self);
+        return status;
     }
 
     pub fn getViewStyle(self: *View) ViewStyleFlags {
-        return self.style;
+        return self.last_configure.style;
     }
 
     /// zpugl extension, pugl has no equivalent. True when no part of the window is on screen: covered by other windows,
@@ -1021,19 +1023,23 @@ pub const common = struct {
         return m;
     }
 
-    pub fn keepState(current: ViewStyleFlags, wanted: ViewStyleFlags) ViewStyleFlags {
-        var flags = wanted;
-        flags.mapped = current.mapped;
-        flags.hidden = current.hidden;
-        flags.resizing = current.resizing;
+    pub fn currentStyle(view: *View) ViewStyleFlags {
+        var flags = if (view.handle != null) backend.osStyle(view) else ViewStyleFlags{};
+        flags.mapped = view.style.mapped;
+        flags.hidden = view.style.hidden;
+        flags.resizing = view.style.resizing;
         return flags;
+    }
+
+    pub fn restyle(view: *View) void {
+        if (@as(u32, @bitCast(currentStyle(view))) != @as(u32, @bitCast(view.last_configure.style))) reconfigure(view);
     }
 
     pub fn dispatchStyle(view: *View, mapped: bool, hidden: bool) void {
         if (view.style.mapped == mapped and view.style.hidden == hidden) return;
         view.style.mapped = mapped;
         view.style.hidden = hidden;
-        reconfigure(view);
+        restyle(view);
     }
 
     pub fn dispatchOccluded(view: *View, occluded: bool) void {
@@ -1047,12 +1053,17 @@ pub const common = struct {
         const size = view.size_hints[@backingInt(SizeHint.current_size)];
         ev.width = size.width;
         ev.height = size.height;
-        ev.style = view.style;
         _ = dispatchEvent(view, &.{ .configure = ev });
     }
 
     pub fn dispatchEvent(view: *View, event: *const Event) Status {
         if (event.* == .configure) {
+            const style = currentStyle(view);
+            if (@as(u32, @bitCast(style)) != @as(u32, @bitCast(event.configure.style))) {
+                var ev = event.configure;
+                ev.style = style;
+                return dispatchEvent(view, &.{ .configure = ev });
+            }
             view.last_configure = event.configure;
             view.configured = true;
         }
