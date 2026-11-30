@@ -982,8 +982,8 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
                 _ = common.dispatchEvent(view, &root.Event{ .close = {} });
             } else if (xev.client.message_type == impl.a_pugl_client_msg) {
                 const cev = root.Event{ .client = .{
-                    .data1 = @intCast(xev.client.data.l[0]),
-                    .data2 = @intCast(xev.client.data.l[1]),
+                    .data1 = @intCast(clientWord(xev.client.data.l[0], xev.client.data.l[1])),
+                    .data2 = @intCast(clientWord(xev.client.data.l[2], xev.client.data.l[3])),
                 } };
                 _ = common.dispatchEvent(view, &cev);
             } else if (xev.client.message_type == impl.a_xdnd_enter) {
@@ -1788,6 +1788,11 @@ pub fn isOccluded(view: *root.View) bool {
     return view.occluded or attrs.map_state != IsViewable;
 }
 
+fn clientWord(lo: c_long, hi: c_long) u64 {
+    const mask: u64 = 0xffff_ffff;
+    return (@as(u64, @bitCast(@as(i64, hi))) & mask) << 32 | (@as(u64, @bitCast(@as(i64, lo))) & mask);
+}
+
 fn wmState(impl: *WorldImpl, win: Window, buf: *[64]Atom) []const Atom {
     var actual_type: Atom = 0;
     var actual_format: c_int = 0;
@@ -2023,10 +2028,10 @@ pub fn sendEvent(view: *root.View, event: *const root.Event) root.Status {
             .message_type = impl.a_pugl_client_msg,
             .format = 32,
             .data = .{ .l = .{
-                @intCast(event.client.data1),
-                @intCast(event.client.data2),
-                0,
-                0,
+                @intCast(@as(u64, event.client.data1) & 0xffff_ffff),
+                @intCast(@as(u64, event.client.data1) >> 32),
+                @intCast(@as(u64, event.client.data2) & 0xffff_ffff),
+                @intCast(@as(u64, event.client.data2) >> 32),
                 0,
             } },
         } };
