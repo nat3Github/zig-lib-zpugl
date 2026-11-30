@@ -551,6 +551,7 @@ pub const WorldImpl = struct {
     a_zpugl_sel: Atom,
     // EWMH state atoms
     a_net_wm_state: Atom,
+    a_net_close_window: Atom,
     a_net_wm_state_above: Atom,
     a_net_wm_state_below: Atom,
     a_net_wm_state_fullscreen: Atom,
@@ -601,6 +602,7 @@ fn getOrInitWorldImpl(world: *root.World) !*WorldImpl {
         .a_targets = XInternAtom(display, "TARGETS", 0),
         .a_zpugl_sel = XInternAtom(display, "ZPUGL_SELECTION", 0),
         .a_net_wm_state = XInternAtom(display, "_NET_WM_STATE", 0),
+        .a_net_close_window = XInternAtom(display, "_NET_CLOSE_WINDOW", 0),
         .a_net_wm_state_above = XInternAtom(display, "_NET_WM_STATE_ABOVE", 0),
         .a_net_wm_state_below = XInternAtom(display, "_NET_WM_STATE_BELOW", 0),
         .a_net_wm_state_fullscreen = XInternAtom(display, "_NET_WM_STATE_FULLSCREEN", 0),
@@ -1996,6 +1998,21 @@ pub fn stopTimer(world: *root.World, view: *root.View, id: usize) root.Status {
 pub fn sendEvent(view: *root.View, event: *const root.Event) root.Status {
     const impl = getWorldImpl(view.world) orelse return .bad_call;
     const win: Window = @intFromPtr(view.handle orelse return .bad_call);
+    if (@as(root.EventType, event.*) == .close) {
+        var xev = XEvent{ .client = .{
+            .type = ClientMessage_ev,
+            .serial = 0,
+            .send_event = 1,
+            .display = impl.display,
+            .window = win,
+            .message_type = impl.a_net_close_window,
+            .format = 32,
+            .data = .{ .l = .{ CurrentTime, 1, 0, 0, 0 } },
+        } };
+        if (XSendEvent(impl.display, XDefaultRootWindow(impl.display), 0, SubstructureNotifyMask | SubstructureRedirectMask, &xev) == 0) return .unknown_error;
+        _ = XFlush(impl.display);
+        return .success;
+    }
     if (@as(root.EventType, event.*) == .client) {
         var xev = XEvent{ .client = .{
             .type = ClientMessage_ev,
