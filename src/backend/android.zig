@@ -124,6 +124,7 @@ var redraw_pending = false;
 var destroyed = false;
 var text_input_method: jni.Id = null;
 var java_lock: std.c.pthread_mutex_t = .{};
+var wake_looper = false;
 var edits: std.ArrayList(u8) = .empty;
 var dispatching_edits = false;
 
@@ -195,7 +196,7 @@ fn javaInsets(_: jni.Env, _: jni.Obj, left: i32, top: i32, right: i32, bottom: i
     _ = std.c.pthread_mutex_lock(&java_lock);
     defer _ = std.c.pthread_mutex_unlock(&java_lock);
     insets = .{ .left = clampSpan(left), .top = clampSpan(top), .right = clampSpan(right), .bottom = clampSpan(bottom) };
-    if (app) |a| if (a.looper) |l| ALooper_wake(l);
+    if (wake_looper) if (app) |a| if (a.looper) |l| ALooper_wake(l);
 }
 
 fn clampSpan(v: i32) u16 {
@@ -227,7 +228,7 @@ fn javaEdit(env: jni.Env, _: jni.Obj, backspaces: i32, text: jni.Obj) callconv(.
     edits.appendNTimesAssumeCapacity(8, @intCast(backspaces));
     jni.f(env, 200, *const fn (jni.Env, jni.Obj, i32, i32, [*]u8) callconv(.c) void)(env, text, 0, len, edits.items.ptr + edits.items.len);
     edits.items.len += @intCast(len);
-    if (app) |a| if (a.looper) |l| ALooper_wake(l);
+    if (wake_looper) if (app) |a| if (a.looper) |l| ALooper_wake(l);
 }
 
 fn nextEdit(buf: *[4]u8) ?[]const u8 {
@@ -498,8 +499,10 @@ pub fn createView(view: *root.View) root.Status {
     a.on_app_cmd = onAppCmd;
     a.on_input_event = onInputEvent;
     bindJava();
+    setWakeLooper(true);
     while (a.window == null) {
         if (a.destroy_requested != 0) {
+            setWakeLooper(false);
             current_view = null;
             return .realize_failed;
         }
@@ -511,6 +514,8 @@ pub fn createView(view: *root.View) root.Status {
 
 pub fn destroyView(view: *root.View) void {
     if (current_view == view) {
+        _ = stopTextInput(view);
+        setWakeLooper(false);
         current_view = null;
         client_queue.clearRetainingCapacity();
         redraw_pending = false;
@@ -660,6 +665,12 @@ pub fn hasFocus(view: *root.View) bool {
 pub fn setCursor(view: *root.View, cursor: root.Cursor) root.Status {
     _ = .{ view, cursor };
     return .unsupported;
+}
+
+fn setWakeLooper(on: bool) void {
+    _ = std.c.pthread_mutex_lock(&java_lock);
+    defer _ = std.c.pthread_mutex_unlock(&java_lock);
+    wake_looper = on;
 }
 
 pub fn deinitWorld(world: *root.World) void {

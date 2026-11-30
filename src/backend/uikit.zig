@@ -521,22 +521,23 @@ pub fn obscureRegion(view: *root.View, _: i32, _: i32, _: u32, _: u32) root.Stat
 }
 
 pub fn grabFocus(view: *root.View) root.Status {
-    const pool = objc_autoreleasePoolPush();
-    defer objc_autoreleasePoolPop(pool);
-    const v = uiView(view) orelse return .bad_call;
-    _ = v.msgSend(bool, "becomeFirstResponder", .{});
-    return .success;
+    return if (uiView(view) == null) .bad_call else .success;
 }
 
 pub fn hasFocus(view: *root.View) bool {
     const pool = objc_autoreleasePoolPush();
     defer objc_autoreleasePoolPop(pool);
     const v = uiView(view) orelse return false;
-    return v.msgSend(bool, "isFirstResponder", .{});
+    const window = v.msgSend(c.id, "window", .{});
+    return world_visible and window != null and obj(window).msgSend(bool, "isKeyWindow", .{});
 }
 
 pub fn startTextInput(view: *root.View, _: root.TextInputRect) root.Status {
-    return grabFocus(view);
+    const pool = objc_autoreleasePoolPush();
+    defer objc_autoreleasePoolPop(pool);
+    const v = uiView(view) orelse return .bad_call;
+    _ = v.msgSend(bool, "becomeFirstResponder", .{});
+    return .success;
 }
 
 pub fn stopTextInput(view: *root.View) root.Status {

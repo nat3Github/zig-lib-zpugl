@@ -74,6 +74,7 @@ allocator: std.mem.Allocator,
 mouse_x: f32 = 0,
 mouse_y: f32 = 0,
 touch_pts: [10]dvui.Point = @splat(.{}),
+touch_down: [10]bool = @splat(false),
 win: ?dvui.Window = null,
 impl: ?*dvui.backend = null,
 event_hook: ?*const fn (*dvui.backend, *const zpugl.Event) bool = null,
@@ -471,6 +472,16 @@ fn onEvent(view: *zpugl.View, event: *const zpugl.Event) zpugl.Status {
                 .mod = .none,
             } } }) catch {};
             self.held = .empty;
+            for (&self.touch_down, self.touch_pts, 0..) |*down, p, slot| if (down.*) {
+                down.* = false;
+                self.events.append(self.allocator, .{ .evt = .{ .mouse = .{
+                    .action = .release,
+                    .button = @fromBackingInt(@intCast(@backingInt(dvui.enums.Button.touch0) + slot)),
+                    .mod = .none,
+                    .p = .{ .x = p.x, .y = p.y },
+                    .floating_win = .zero,
+                } } }) catch {};
+            };
         },
         .text => |ev| {
             const len = std.mem.indexOfScalar(u8, &ev.string, 0) orelse ev.string.len;
@@ -479,6 +490,8 @@ fn onEvent(view: *zpugl.View, event: *const zpugl.Event) zpugl.Status {
         .touch_begin, .touch_update, .touch_end => |ev| {
             const p = self.pointerPoint(ev.x, ev.y);
             const slot = @min(ev.id, 9);
+            if (event.* == .touch_begin) self.touch_down[slot] = true else if (!self.touch_down[slot]) return .success;
+            if (event.* == .touch_end) self.touch_down[slot] = false;
             const finger: dvui.enums.Button = @fromBackingInt(@intCast(@backingInt(dvui.enums.Button.touch0) + slot));
             const last = self.touch_pts[slot];
             const action: dvui.Event.Mouse.Action = switch (event.*) {
