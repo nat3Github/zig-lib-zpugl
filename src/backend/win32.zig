@@ -279,6 +279,10 @@ pub extern "user32" fn GetMonitorInfoW(hMonitor: ?*anyopaque, lpmi: *MONITORINFO
 const MONITOR_DEFAULTTONEAREST: DWORD = 2;
 extern "user32" fn IsWindowVisible(hWnd: HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetAncestor(hWnd: HWND, flags: UINT) callconv(.winapi) HWND;
+extern "user32" fn GetWindow(hWnd: HWND, cmd: UINT) callconv(.winapi) HWND;
+extern "user32" fn EnableWindow(hWnd: HWND, enable: BOOL) callconv(.winapi) BOOL;
+extern "user32" fn IsWindowEnabled(hWnd: HWND) callconv(.winapi) BOOL;
+const GW_OWNER: UINT = 4;
 const GA_ROOT: UINT = 2;
 pub extern "user32" fn GetClientRect(hWnd: HWND, lpRect: *RECT) callconv(.winapi) BOOL;
 pub extern "user32" fn MapWindowPoints(from: HWND, to: HWND, points: *POINT, count: u32) callconv(.winapi) i32;
@@ -1286,6 +1290,7 @@ pub fn destroyView(view: *root.View) void {
             const vi: *ViewImpl = @ptrCast(@alignCast(p));
             if (vi.drop_registered) _ = RevokeDragDrop(h);
         }
+        if (getWindowExStyle(h) & WS_EX_DLGMODALFRAME != 0) _ = EnableWindow(GetWindow(h, GW_OWNER), 1);
         view.style.mapped = false;
         _ = DestroyWindow(h);
         view.handle = null;
@@ -1364,6 +1369,7 @@ pub fn getScaleFactor(view: *root.View) f64 {
 pub fn setViewStyle(view: *root.View, flags: root.ViewStyleFlags) root.Status {
     const hwnd = view.handle orelse return .bad_call;
     var new_ex: DWORD = getWindowExStyle(hwnd);
+    if (flags.modal != (new_ex & WS_EX_DLGMODALFRAME != 0)) _ = EnableWindow(GetWindow(hwnd, GW_OWNER), @intFromBool(!flags.modal));
     if (flags.modal) {
         new_ex |= WS_EX_DLGMODALFRAME;
     } else {
@@ -1402,7 +1408,8 @@ pub fn osStyle(view: *root.View) root.ViewStyleFlags {
     const ex = getWindowExStyle(hwnd);
     const fullscreen = if (view.impl) |p| @as(*ViewImpl, @ptrCast(@alignCast(p))).fullscreen != null else false;
     const maximized = !fullscreen and IsZoomed(hwnd) != 0;
-    return .{ .modal = ex & WS_EX_DLGMODALFRAME != 0, .above = ex & WS_EX_TOPMOST != 0, .tall = maximized, .wide = maximized, .fullscreen = fullscreen };
+    const owner = GetWindow(hwnd, GW_OWNER);
+    return .{ .modal = ex & WS_EX_DLGMODALFRAME != 0 and owner != null and IsWindowEnabled(owner) == 0, .above = ex & WS_EX_TOPMOST != 0, .tall = maximized, .wide = maximized, .fullscreen = fullscreen };
 }
 
 extern "dwmapi" fn DwmGetWindowAttribute(hwnd: HWND, attribute: DWORD, value: *anyopaque, size: DWORD) callconv(.winapi) i32;
@@ -1550,7 +1557,10 @@ pub fn registerDropType(view: *root.View, mime_type: []const u8) root.Status {
 pub fn setTransientParent(view: *root.View, parent: root.NativeView) root.Status {
     const hwnd = view.handle orelse return .bad_call;
     const parent_hwnd: HWND = @ptrFromInt(parent);
+    const modal = getWindowExStyle(hwnd) & WS_EX_DLGMODALFRAME != 0;
+    if (modal) _ = EnableWindow(GetWindow(hwnd, GW_OWNER), 1);
     _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, @bitCast(@intFromPtr(parent_hwnd)));
+    if (modal) _ = EnableWindow(parent_hwnd, 0);
     return .success;
 }
 
