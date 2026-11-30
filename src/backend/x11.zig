@@ -1601,6 +1601,7 @@ pub fn createView(view: *root.View) root.Status {
 
     // Size hints
     applyWMSizeHints(display, win, view, placed, w, h);
+    if (view.parent == 0 and view.transient_parent != 0) _ = XSetTransientForHint(display, win, @intCast(view.transient_parent));
 
     if (view.parent != 0) _ = XMapWindow(display, win);
     _ = XFlush(display);
@@ -1859,6 +1860,7 @@ pub fn setTransientParent(view: *root.View, parent: root.NativeView) root.Status
         if (parent != 0) {
             const win: Window = @intFromPtr(h);
             _ = XSetTransientForHint(impl.display, win, @intCast(parent));
+            _ = XFlush(impl.display);
         }
     }
     return .success;
