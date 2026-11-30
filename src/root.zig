@@ -594,6 +594,12 @@ pub const pos_hint_count = 2;
 
 pub const NativeView = usize;
 
+const default_hints = blk: {
+    var hints: [hint_count]i32 = @splat(hint_dont_care);
+    hints[@backingInt(ViewHint.resizable)] = 0;
+    break :blk hints;
+};
+
 pub const View = struct {
     world: *World,
     handle: ?*anyopaque = null,
@@ -602,7 +608,7 @@ pub const View = struct {
     user_data: ?*anyopaque = null,
     event_func: ?EventFunc = null,
     graphics_backend: BackendTag = .stub,
-    hints: [hint_count]i32 = @splat(hint_dont_care),
+    hints: [hint_count]i32 = default_hints,
     size_hints: [size_hint_count]Area = @splat(.{ .width = 0, .height = 0 }),
     pos_hints: [pos_hint_count]Point = @splat(.{ .x = std.math.minInt(i16), .y = std.math.minInt(i16) }),
     strings: [string_hint_count]?[:0]u8 = @splat(null),
@@ -1140,7 +1146,7 @@ test "world and view accessors" {
     try std.testing.expectEqual(@as(?*anyopaque, null), view.getHandle());
     view.setHandle(&tag);
     try std.testing.expectEqual(@as(?*anyopaque, &tag), view.getHandle());
-    for (std.enums.values(ViewHint)) |hint| try std.testing.expectEqual(hint_dont_care, view.getHint(hint));
+    for (std.enums.values(ViewHint)) |hint| try std.testing.expectEqual(@as(i32, if (hint == .resizable) 0 else hint_dont_care), view.getHint(hint));
     try std.testing.expectEqual(Status.success, view.setHint(.samples, 4));
     try std.testing.expectEqual(@as(i32, 4), view.getHint(.samples));
     try std.testing.expectEqual(@as(NativeView, 0), view.getParent());

@@ -247,7 +247,7 @@ pub fn createView(view: *root.View) root.Status {
     const hints = view.hints;
     const size = view.size_hints[@backingInt(root.SizeHint.default_size)];
     const pos = view.pos_hints[@backingInt(root.PositionHint.default_position)];
-    const resizable = hints[@backingInt(root.ViewHint.resizable)] == @backingInt(root.ViewHintValue.true);
+    const resizable = hints[@backingInt(root.ViewHint.resizable)] != 0;
     const dark_frame = hints[@backingInt(root.ViewHint.dark_frame)] == @backingInt(root.ViewHintValue.true);
     const view_type: u32 = @intCast(@max(0, hints[@backingInt(root.ViewHint.view_type)]));
     const has_pos = pos.x != std.math.minInt(i16) and pos.y != std.math.minInt(i16);

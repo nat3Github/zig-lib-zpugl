@@ -338,6 +338,7 @@ const USPosition: c_long = 1 << 0;
 const PWinGravity: c_long = 1 << 9;
 const StaticGravity: c_int = 10;
 const PMinSize: c_long = 1 << 4;
+const PBaseSize: c_long = 1 << 8;
 const PMaxSize: c_long = 1 << 5;
 const PAspect: c_long = 1 << 7;
 
@@ -1599,7 +1600,7 @@ pub fn createView(view: *root.View) root.Status {
     }
 
     // Size hints
-    applyWMSizeHints(display, win, view, placed);
+    applyWMSizeHints(display, win, view, placed, w, h);
 
     if (view.parent != 0) _ = XMapWindow(display, win);
     _ = XFlush(display);
@@ -1622,7 +1623,7 @@ fn onScreen(display: *Display, screen: c_int, pos: root.Point, w: c_uint, h: c_u
         @as(i64, pos.x) + w > 0 and @as(i64, pos.y) + h > 0;
 }
 
-fn applyWMSizeHints(display: *Display, win: Window, view: *root.View, placed: bool) void {
+fn applyWMSizeHints(display: *Display, win: Window, view: *root.View, placed: bool, width: c_uint, height: c_uint) void {
     const pos = view.pos_hints[@backingInt(root.PositionHint.default_position)];
     const place = placed and view.parent == 0 and pos.x != std.math.minInt(i16) and pos.y != std.math.minInt(i16);
     const hints = XAllocSizeHints() orelse return;
@@ -1633,6 +1634,17 @@ fn applyWMSizeHints(display: *Display, win: Window, view: *root.View, placed: bo
         hints.x = pos.x;
         hints.y = pos.y;
         hints.win_gravity = StaticGravity;
+    }
+    if (view.getHint(.resizable) == 0) {
+        hints.flags |= PBaseSize | PMinSize | PMaxSize;
+        hints.base_width = @intCast(width);
+        hints.base_height = @intCast(height);
+        hints.min_width = @intCast(width);
+        hints.min_height = @intCast(height);
+        hints.max_width = @intCast(width);
+        hints.max_height = @intCast(height);
+        XSetWMNormalHints(display, win, hints);
+        return;
     }
     if (root.common.sizeHint(view, .min_size)) |m| {
         hints.flags |= PMinSize;
@@ -1718,6 +1730,7 @@ pub fn hideView(view: *root.View) root.Status {
 pub fn setViewSize(view: *root.View, w: u32, h: u32) root.Status {
     const impl = getWorldImpl(view.world) orelse return .bad_call;
     const win: Window = @intFromPtr(view.handle orelse return .bad_call);
+    applyWMSizeHints(impl.display, win, view, false, @intCast(w), @intCast(h));
     _ = XResizeWindow(impl.display, win, @intCast(w), @intCast(h));
     _ = XFlush(impl.display);
     return .success;
@@ -1753,7 +1766,8 @@ pub fn setViewPosition(view: *root.View, x: i32, y: i32) root.Status {
 pub fn applySizeHints(view: *root.View) root.Status {
     const impl = getWorldImpl(view.world) orelse return .bad_call;
     const win: Window = @intFromPtr(view.handle orelse return .bad_call);
-    applyWMSizeHints(impl.display, win, view, false);
+    const size = view.size_hints[@backingInt(root.SizeHint.current_size)];
+    applyWMSizeHints(impl.display, win, view, false, size.width, size.height);
     _ = XFlush(impl.display);
     return .success;
 }

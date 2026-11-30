@@ -1226,8 +1226,10 @@ pub fn createView(view: *root.View) root.Status {
 
     const style: DWORD = if (view.parent != 0)
         WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
+    else if (view.getHint(.resizable) != 0)
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
     else
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+        WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX) | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
 
     const parent_hwnd: HWND = if (view.parent != 0) @ptrFromInt(view.parent) else null;
     var frame = RECT{ .left = 0, .top = 0, .right = w, .bottom = h };
