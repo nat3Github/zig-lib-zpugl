@@ -1834,7 +1834,7 @@ pub fn setViewStyle(view: *root.View, flags: root.ViewStyleFlags) root.Status {
     const root_win = XDefaultRootWindow(display);
     inline for (state_atoms) |p| if (@field(old, p[0]) != @field(flags, p[0])) {
         if (comptime std.mem.eql(u8, p[0], "hidden")) {
-            _ = XIconifyWindow(display, win, impl.screen);
+            if (flags.hidden) _ = XIconifyWindow(display, win, impl.screen) else _ = XMapWindow(display, win);
         } else {
             var ev = XEvent{ .client = .{
                 .type = ClientMessage_ev,
