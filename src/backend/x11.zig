@@ -34,6 +34,7 @@ const SelectionNotify_ev = 31;
 const PropertyNotify_ev = 28;
 const UnmapNotify = 18;
 const VisibilityNotify = 15;
+const NotifyPointer = 5;
 const VisibilityFullyObscured = 2;
 const MapNotify = 19;
 
@@ -868,10 +869,12 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
             _ = common.dispatchEvent(view, &ev);
         },
         FocusIn => {
+            if (xev.focus.detail == NotifyPointer) return;
             const mode: root.CrossingMode = @fromBackingInt(@intCast(@min(@as(u32, @intCast(@max(xev.focus.mode, 0))), 2)));
             _ = common.dispatchEvent(view, &root.Event{ .focus_in = .{ .mode = mode } });
         },
         FocusOut => {
+            if (xev.focus.detail == NotifyPointer) return;
             impl.held = .empty;
             const mode: root.CrossingMode = @fromBackingInt(@intCast(@min(@as(u32, @intCast(@max(xev.focus.mode, 0))), 2)));
             _ = common.dispatchEvent(view, &root.Event{ .focus_out = .{ .mode = mode } });
