@@ -128,6 +128,9 @@ const WM_MBUTTONUP = 0x0208;
 const WM_MOUSEWHEEL = 0x020A;
 const WM_MOUSEHWHEEL = 0x020E;
 const WM_MOUSELEAVE = 0x02A3;
+const MK_LBUTTON: WPARAM = 0x0001;
+const MK_RBUTTON: WPARAM = 0x0002;
+const MK_MBUTTON: WPARAM = 0x0010;
 const WM_SETCURSOR = 0x0020;
 const HTCLIENT = 1;
 const WM_TIMER = 0x0113;
@@ -516,6 +519,7 @@ pub const ViewImpl = struct {
     cursor: HCURSOR = null,
     text_edit: HWND = null,
     text_active: bool = false,
+    mouse_tracked: bool = false,
     fullscreen: ?struct { style: DWORD, placement: WINDOWPLACEMENT } = null,
 };
 
@@ -843,6 +847,10 @@ fn unshifted(vk: UINT, scan: UINT) u32 {
 
 // --- WndProc ---
 
+fn crossing(time: f64, x: f64, y: f64, mods: root.Mods) root.CrossingEvent {
+    return .{ .time = time, .x = x, .y = y, .root_x = x, .root_y = y, .state = mods, .mode = .normal };
+}
+
 fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
     const view = getViewFromHwnd(hwnd) orelse {
         return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -946,7 +954,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
             };
             const x: f64 = @floatFromInt(@as(i16, @bitCast(@as(u16, @intCast(lParam & 0xFFFF)))));
             const y: f64 = @floatFromInt(@as(i16, @bitCast(@as(u16, @intCast((lParam >> 16) & 0xFFFF)))));
-            _ = ReleaseCapture();
+            if (wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON) == 0) _ = ReleaseCapture();
             _ = common.dispatchEvent(view, &root.Event{ .button_release = .{
                 .time = now,
                 .x = x,
@@ -968,6 +976,16 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
         WM_MOUSEMOVE => {
             const x: f64 = @floatFromInt(@as(i16, @bitCast(@as(u16, @intCast(lParam & 0xFFFF)))));
             const y: f64 = @floatFromInt(@as(i16, @bitCast(@as(u16, @intCast((lParam >> 16) & 0xFFFF)))));
+            if (getOrInitViewImpl(view)) |vi| if (!vi.mouse_tracked) {
+                var tme: extern struct {
+                    cbSize: DWORD = @sizeOf(@This()),
+                    dwFlags: DWORD = 0x00000002, // TME_LEAVE
+                    hwndTrack: HWND,
+                    dwHoverTime: DWORD = 0,
+                } = .{ .hwndTrack = hwnd };
+                vi.mouse_tracked = TrackMouseEvent(&tme) != 0;
+                _ = common.dispatchEvent(view, &root.Event{ .pointer_in = crossing(now, x, y, mods) });
+            };
             _ = common.dispatchEvent(view, &root.Event{ .motion = .{
                 .time = now,
                 .x = x,
@@ -976,26 +994,14 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
                 .root_y = y,
                 .state = mods,
             } });
-            // Track mouse leave
-            var tme: extern struct {
-                cbSize: DWORD = @sizeOf(@This()),
-                dwFlags: DWORD = 0x00000002, // TME_LEAVE
-                hwndTrack: HWND,
-                dwHoverTime: DWORD = 0,
-            } = .{ .hwndTrack = hwnd };
-            _ = TrackMouseEvent(&tme);
             return 0;
         },
         WM_MOUSELEAVE => {
-            _ = common.dispatchEvent(view, &root.Event{ .pointer_out = .{
-                .time = now,
-                .x = 0,
-                .y = 0,
-                .root_x = 0,
-                .root_y = 0,
-                .state = mods,
-                .mode = .normal,
-            } });
+            if (getOrInitViewImpl(view)) |vi| vi.mouse_tracked = false;
+            var pt = POINT{ .x = 0, .y = 0 };
+            _ = GetCursorPos(&pt);
+            _ = ScreenToClient(hwnd, &pt);
+            _ = common.dispatchEvent(view, &root.Event{ .pointer_out = crossing(now, @floatFromInt(pt.x), @floatFromInt(pt.y), mods) });
             return 0;
         },
         WM_MOUSEWHEEL => {
@@ -1465,7 +1471,8 @@ pub fn obscureRegion(view: *root.View, x: i32, y: i32, w: u32, h: u32) root.Stat
 }
 
 pub fn grabFocus(view: *root.View) root.Status {
-    if (view.handle == null) return .bad_call;
+    const hwnd = view.handle orelse return .bad_call;
+    if (IsWindowVisible(hwnd) == 0) return .failure;
     focusView(view);
     return .success;
 }
