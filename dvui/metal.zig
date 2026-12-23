@@ -276,7 +276,7 @@ pub const Renderer = struct {
     }
 
     fn sampler(self: *Renderer, texture: ?dvui.Texture) objc.Object {
-        const t = texture orelse return self.sampler(.{ .ptr = undefined, .width = 1, .height = 1, .format = .rgba_32, .interpolation = .nearest, .wrap_u = .clamp, .wrap_v = .clamp });
+        const t = texture orelse return self.sampler(.{ .ptr = undefined, .width = 1, .height = 1, .format = .rgba_32, .color_space = .srgb, .interpolation = .nearest, .wrap_u = .clamp, .wrap_v = .clamp });
         const key: usize = @as(usize, @intFromBool(t.interpolation == .linear)) | @as(usize, @intFromBool(t.wrap_u == .repeat)) << 1 | @as(usize, @intFromBool(t.wrap_v == .repeat)) << 2;
         if (self.samplers[key]) |s| return s;
         const desc = cls("MTLSamplerDescriptor").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "init", .{});
@@ -348,14 +348,15 @@ pub const Renderer = struct {
         return .{ .origin = .{ .x = 0, .y = 0, .z = 0 }, .size = .{ .width = w, .height = h, .depth = 1 } };
     }
 
-    pub fn textureCreate(self: *Renderer, pixels: [*]const u8, options: dvui.Texture.CreateOptions) dvui.Texture {
+    pub fn textureCreate(self: *Renderer, pixels: ?[*]const u8, options: dvui.Texture.CreateOptions) dvui.Texture {
         const tex = self.newTexture(options, usage_shader_read);
-        tex.msgSend(void, "replaceRegion:mipmapLevel:withBytes:bytesPerRow:", .{ region(options.width, options.height), @as(NSUInteger, 0), pixels, @as(NSUInteger, options.width * 4) });
+        if (pixels) |p| tex.msgSend(void, "replaceRegion:mipmapLevel:withBytes:bytesPerRow:", .{ region(options.width, options.height), @as(NSUInteger, 0), p, @as(NSUInteger, options.width * 4) });
         return .{
             .ptr = @ptrCast(tex.value),
             .width = options.width,
             .height = options.height,
             .format = options.format,
+            .color_space = options.resolveColorSpace(),
             .interpolation = options.interpolation,
             .wrap_u = options.wrap_u,
             .wrap_v = options.wrap_v,
@@ -392,6 +393,7 @@ pub const Renderer = struct {
             .width = options.width,
             .height = options.height,
             .format = options.format,
+            .color_space = options.resolveColorSpace(),
             .interpolation = options.interpolation,
             .wrap_u = options.wrap_u,
             .wrap_v = options.wrap_v,

@@ -271,13 +271,13 @@ pub fn release(self: *Core) Parts {
     if (self.gl.native.cmd != null) self.gl.native.end();
     std.debug.assert(self.gl.native.target == null);
     if (self.textInputActive()) _ = self.view.stopTextInput();
-    self.view.user_data = null;
     const parts: Parts = .{ .world = self.world, .view = self.view, .gl = self.gl };
     self.allocator.destroy(self);
     return parts;
 }
 
 fn deinitState(self: *Core) void {
+    self.view.user_data = null;
     self.held = .empty;
     if (self.win) |*w| w.deinit();
     self.events.deinit(self.allocator);
@@ -474,6 +474,7 @@ fn onEvent(view: *zpugl.View, event: *const zpugl.Event) zpugl.Status {
                 .mod = mapMods(ev.state),
             } } }) catch {};
         },
+        .focus_in => self.events.append(self.allocator, .{ .evt = .{ .window = .{ .action = .focus_gained } } }) catch {},
         .focus_out => {
             var it = self.held.iterator();
             while (it.next()) |code| self.events.append(self.allocator, .{ .evt = .{ .key = .{
@@ -492,6 +493,7 @@ fn onEvent(view: *zpugl.View, event: *const zpugl.Event) zpugl.Status {
                     .floating_win = .zero,
                 } } }) catch {};
             };
+            self.events.append(self.allocator, .{ .evt = .{ .window = .{ .action = .focus_lost } } }) catch {};
         },
         .text => |ev| {
             const len = std.mem.indexOfScalar(u8, &ev.string, 0) orelse ev.string.len;
@@ -742,6 +744,7 @@ fn feedEvents(self: *Core) void {
                 _ = win.addEventKey(k) catch {};
                 if (k.action == .down) self.key_num = if (win.event_num == num) null else win.event_num;
             },
+            .window => |w| win.addEventWindow(w) catch {},
             else => {},
         }
     }
@@ -783,7 +786,7 @@ pub fn drawClippedTriangles(self: *Core, texture: ?dvui.Texture, vtx: []const dv
     }
 }
 
-pub fn textureCreate(self: *Core, pixels: [*]const u8, options: dvui.Texture.CreateOptions) !dvui.Texture {
+pub fn textureCreate(self: *Core, pixels: ?[*]const u8, options: dvui.Texture.CreateOptions) !dvui.Texture {
     if (options.width == 0 or options.height == 0) return error.TextureCreate;
     if (self.gl == .vulkan) return self.gl.vulkan.textureCreate(pixels, options);
     if (use_metal) return self.gl.native.textureCreate(pixels, options);

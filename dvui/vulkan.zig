@@ -548,6 +548,7 @@ pub const Renderer = struct {
             .width = options.width,
             .height = options.height,
             .format = options.format,
+            .color_space = options.resolveColorSpace(),
             .interpolation = options.interpolation,
             .wrap_u = options.wrap_u,
             .wrap_v = options.wrap_v,
@@ -603,10 +604,14 @@ pub const Renderer = struct {
         try self.endTransfer();
     }
 
-    pub fn textureCreate(self: *Renderer, pixels: [*]const u8, options: dvui.Texture.CreateOptions) !dvui.Texture {
+    pub fn textureCreate(self: *Renderer, pixels: ?[*]const u8, options: dvui.Texture.CreateOptions) !dvui.Texture {
         const t = try self.createTex(options, vk.usage_sampled | vk.usage_transfer_dst);
         errdefer self.destroyTex(t);
-        try self.upload(t, pixels, 0, 0, t.width, t.height, true);
+        if (pixels) |p| try self.upload(t, p, 0, 0, t.width, t.height, true) else {
+            const cmd = try self.beginTransfer();
+            self.barrier(cmd, t.image, vk.layout_undefined, vk.layout_shader_read, vk.stage_transfer, vk.stage_fragment, 0, vk.access_shader_read);
+            try self.endTransfer();
+        }
         return texture(t, options);
     }
 

@@ -269,6 +269,7 @@ pub fn createTexture(pixels: ?[*]const u8, options: dvui.Texture.CreateOptions) 
         .width = options.width,
         .height = options.height,
         .format = options.format,
+        .color_space = options.resolveColorSpace(),
         .interpolation = options.interpolation,
         .wrap_u = options.wrap_u,
         .wrap_v = options.wrap_v,
