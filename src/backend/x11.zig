@@ -531,14 +531,18 @@ pub const FdWatcher = struct {
     callback: *const fn (fd: c_int, user_data: ?*anyopaque) void,
 };
 
+const DropType = struct { view: *root.View, atom: Atom };
+
 pub const DragState = struct {
+    view: ?*root.View = null,
     source: Window = 0,
     targets: std.ArrayListUnmanaged(Atom) = .empty,
     type_strs: std.ArrayListUnmanaged([]u8) = .empty,
-    accepted_target: Atom = 0,
-    accepted_index: u32 = 0,
+    accepted: ?u32 = null,
+    dropped: bool = false,
+    x: f64 = 0,
+    y: f64 = 0,
     buf: std.ArrayListUnmanaged(u8) = .empty,
-    drop_time: Time = 0,
 };
 
 pub const WorldImpl = struct {
@@ -576,6 +580,7 @@ pub const WorldImpl = struct {
     timers: std.ArrayListUnmanaged(Timer) = .empty,
     clipboard: ClipboardState = .{},
     drag: DragState = .{},
+    drop_types: std.ArrayListUnmanaged(DropType) = .empty,
     fd_watchers: std.ArrayListUnmanaged(FdWatcher) = .empty,
     screen: c_int = 0,
     xim: ?XIM = null,
@@ -992,11 +997,11 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
             } else if (xev.client.message_type == impl.a_xdnd_enter) {
                 handleXdndEnter(world, impl, view, &xev.client);
             } else if (xev.client.message_type == impl.a_xdnd_position) {
-                handleXdndPosition(world, impl, view, &xev.client);
+                handleXdndPosition(impl, view, &xev.client);
             } else if (xev.client.message_type == impl.a_xdnd_leave) {
-                handleXdndLeave(world, impl);
+                endDrag(impl, view);
             } else if (xev.client.message_type == impl.a_xdnd_drop) {
-                handleXdndDrop(world, impl, view, &xev.client);
+                handleXdndDrop(impl, view, &xev.client);
             }
         },
         MapNotify, UnmapNotify => common.dispatchStyle(view, xev.type == MapNotify, view.style.hidden),
@@ -1076,7 +1081,7 @@ fn handleSelectionRequest(world: *root.World, impl: *WorldImpl, req: *XSelection
 fn handleSelectionNotify(world: *root.World, impl: *WorldImpl, view: *root.View, ev: *XSelectionEvent_t) void {
     // Xdnd drop reply: selection == XdndSelection
     if (ev.selection == impl.a_xdnd_selection) {
-        handleXdndSelection(world, impl, ev);
+        handleXdndSelection(world, impl, view, ev);
         return;
     }
     const cb = &impl.clipboard;
@@ -1145,233 +1150,144 @@ fn handleSelectionNotify(world: *root.World, impl: *WorldImpl, view: *root.View,
     }
 }
 
+fn low32(v: c_long) c_ulong {
+    return @as(u32, @truncate(@as(c_ulong, @bitCast(v))));
+}
+
+fn endDrag(impl: *WorldImpl, view: *root.View) void {
+    if (impl.drag.view != view) return;
+    impl.drag.view = null;
+    impl.drag.accepted = null;
+    impl.drag.dropped = false;
+}
+
+fn sendXdnd(impl: *WorldImpl, view: *root.View, message: Atom, accept: bool) void {
+    const source = impl.drag.source;
+    var reply = XEvent{ .client = .{
+        .type = ClientMessage_ev,
+        .serial = 0,
+        .send_event = 1,
+        .display = impl.display,
+        .window = source,
+        .message_type = message,
+        .format = 32,
+        .data = .{ .l = .{ @intCast(@intFromPtr(view.handle.?)), @intFromBool(accept), 0, 0, 0 } },
+    } };
+    const action: usize = if (message == impl.a_xdnd_status) 4 else 2;
+    if (accept) reply.client.data.l[action] = @intCast(impl.a_xdnd_action_copy);
+    _ = XSendEvent(impl.display, source, 0, NoEventMask, &reply);
+    _ = XFlush(impl.display);
+}
+
 fn handleXdndEnter(world: *root.World, impl: *WorldImpl, view: *root.View, msg: *XClientMessageEvent_t) void {
     const drag = &impl.drag;
-    drag.source = @intCast(msg.data.l[0]);
-    // clear previous targets
     for (drag.type_strs.items) |s| world.allocator.free(s);
     drag.type_strs.clearRetainingCapacity();
     drag.targets.clearRetainingCapacity();
-    drag.accepted_target = 0;
-
-    const is_list = (msg.data.l[1] & 1) != 0;
-    if (!is_list) {
-        // Up to 3 inline atoms in data.l[2..5]
-        var i: usize = 0;
-        while (i < 3) : (i += 1) {
-            const a: Atom = @intCast(@as(c_long, msg.data.l[2 + i]));
-            if (a == 0) continue;
-            drag.targets.append(world.allocator, a) catch return;
-            appendDragTypeName(world, impl, a) catch return;
-        }
-    } else {
-        // Read XdndTypeList property from source window
-        var actual_type: Atom = 0;
-        var actual_format: c_int = 0;
-        var nitems: c_ulong = 0;
-        var bytes_after: c_ulong = 0;
-        var prop_data: [*]u8 = undefined;
-        const r = XGetWindowProperty(
-            impl.display,
-            drag.source,
-            impl.a_xdnd_type_list,
-            0,
-            0x7fffffff,
-            0,
-            XA_ATOM,
-            &actual_type,
-            &actual_format,
-            &nitems,
-            &bytes_after,
-            &prop_data,
-        );
-        if (r != 0) return;
-        defer _ = XFree(@ptrCast(prop_data));
-        const atoms_ptr: [*]const Atom = @ptrCast(@alignCast(prop_data));
-        var i: usize = 0;
-        while (i < nitems) : (i += 1) {
-            const a = atoms_ptr[i];
-            drag.targets.append(world.allocator, a) catch return;
-            appendDragTypeName(world, impl, a) catch return;
-        }
-    }
-    _ = view;
-}
-
-fn appendDragTypeName(world: *root.World, impl: *WorldImpl, a: Atom) !void {
-    const name_c = XGetAtomName(impl.display, a);
-    if (name_c) |nm| {
-        defer _ = XFree(@ptrCast(nm));
-        const slice = std.mem.span(nm);
-        const dup = try world.allocator.dupe(u8, slice);
-        impl.drag.type_strs.append(world.allocator, dup) catch {
-            world.allocator.free(dup);
-            return error.OutOfMemory;
-        };
-    } else {
-        const dup = try world.allocator.dupe(u8, "");
-        impl.drag.type_strs.append(world.allocator, dup) catch {
-            world.allocator.free(dup);
-            return error.OutOfMemory;
-        };
-    }
-}
-
-fn handleXdndPosition(world: *root.World, impl: *WorldImpl, view: *root.View, msg: *XClientMessageEvent_t) void {
-    _ = world;
-    const display = impl.display;
-    const drag = &impl.drag;
-    const win: Window = @intFromPtr(view.handle orelse return);
-    const time: Time = @intCast(msg.data.l[3]);
-    const root_x: i32 = @intCast((msg.data.l[2] >> 16) & 0xFFFF);
-    const root_y: i32 = @intCast(msg.data.l[2] & 0xFFFF);
-
-    var win_x: c_int = 0;
-    var win_y: c_int = 0;
-    var child: Window = 0;
-    _ = XTranslateCoordinates(
-        display,
-        XDefaultRootWindow(display),
-        win,
-        root_x,
-        root_y,
-        &win_x,
-        &win_y,
-        &child,
-    );
-
-    // XdndStatus reply
-    var reply = XEvent{
-        .client = .{
-            .type = ClientMessage_ev,
-            .serial = 0,
-            .send_event = 1,
-            .display = display,
-            .window = drag.source,
-            .message_type = impl.a_xdnd_status,
-            .format = 32,
-            .data = .{
-                .l = .{
-                    @intCast(win),
-                    if (drag.targets.items.len > 0) 1 else 0, // accept
-                    0,
-                    0,
-                    if (drag.targets.items.len > 0) @intCast(impl.a_xdnd_action_copy) else 0,
-                },
-            },
-        },
-    };
-    _ = XSendEvent(display, drag.source, 0, NoEventMask, &reply);
-    _ = XFlush(display);
-
-    // Dispatch data_offer
-    const offer = root.Event{ .data_offer = .{
-        .time = @as(f64, @floatFromInt(time)) / 1000.0,
-        .x = @floatFromInt(win_x),
-        .y = @floatFromInt(win_y),
-        .clipboard = .drag,
-    } };
-    _ = common.dispatchEvent(view, &offer);
-}
-
-fn handleXdndLeave(world: *root.World, impl: *WorldImpl) void {
-    const drag = &impl.drag;
-    for (drag.type_strs.items) |s| world.allocator.free(s);
-    drag.type_strs.clearRetainingCapacity();
-    drag.targets.clearRetainingCapacity();
-    drag.source = 0;
-    drag.accepted_target = 0;
     drag.buf.clearRetainingCapacity();
+    drag.view = view;
+    drag.source = low32(msg.data.l[0]);
+    drag.accepted = null;
+    drag.dropped = false;
+
+    if (msg.data.l[1] & 1 == 0) {
+        for (msg.data.l[2..5]) |l| addDragType(world, impl, view, low32(l));
+        return;
+    }
+    var actual_type: Atom = 0;
+    var actual_format: c_int = 0;
+    var nitems: c_ulong = 0;
+    var bytes_after: c_ulong = 0;
+    var prop_data: [*]u8 = undefined;
+    if (XGetWindowProperty(impl.display, drag.source, impl.a_xdnd_type_list, 0, 0x7fffffff, 0, XA_ATOM, &actual_type, &actual_format, &nitems, &bytes_after, &prop_data) != 0) return;
+    if (actual_type == 0) return;
+    defer _ = XFree(@ptrCast(prop_data));
+    if (actual_type != XA_ATOM or actual_format != 32) return;
+    const atoms: [*]const Atom = @ptrCast(@alignCast(prop_data));
+    for (atoms[0..nitems]) |a| addDragType(world, impl, view, a);
 }
 
-fn handleXdndDrop(world: *root.World, impl: *WorldImpl, view: *root.View, msg: *XClientMessageEvent_t) void {
-    _ = world;
+fn addDragType(world: *root.World, impl: *WorldImpl, view: *root.View, atom: Atom) void {
     const drag = &impl.drag;
-    const win: Window = @intFromPtr(view.handle orelse return);
-    drag.drop_time = @intCast(msg.data.l[2]);
-    if (drag.accepted_target == 0 and drag.targets.items.len > 0) {
-        drag.accepted_target = drag.targets.items[0];
-        drag.accepted_index = 0;
-    }
-    if (drag.accepted_target != 0) {
-        _ = XConvertSelection(
-            impl.display,
-            impl.a_xdnd_selection,
-            drag.accepted_target,
-            impl.a_xdnd_selection,
-            win,
-            drag.drop_time,
-        );
-        _ = XFlush(impl.display);
-    }
+    for (impl.drop_types.items) |t| {
+        if (t.view == view and t.atom == atom) break;
+    } else return;
+    if (std.mem.findScalar(Atom, drag.targets.items, atom) != null) return;
+    const name = XGetAtomName(impl.display, atom) orelse return;
+    defer _ = XFree(@ptrCast(name));
+    drag.targets.ensureUnusedCapacity(world.allocator, 1) catch return;
+    drag.type_strs.ensureUnusedCapacity(world.allocator, 1) catch return;
+    drag.type_strs.appendAssumeCapacity(world.allocator.dupe(u8, std.mem.span(name)) catch return);
+    drag.targets.appendAssumeCapacity(atom);
 }
 
-fn handleXdndSelection(world: *root.World, impl: *WorldImpl, ev: *XSelectionEvent_t) void {
+fn handleXdndPosition(impl: *WorldImpl, view: *root.View, msg: *XClientMessageEvent_t) void {
     const drag = &impl.drag;
-    // Look up view from window
-    const win_id: usize = @intCast(ev.requestor);
-    const view = world.view_map.get(win_id) orelse return;
-
-    if (ev.property != 0) {
-        var actual_type: Atom = 0;
-        var actual_format: c_int = 0;
-        var nitems: c_ulong = 0;
-        var bytes_after: c_ulong = 0;
-        var prop_data: [*]u8 = undefined;
-        const r = XGetWindowProperty(
-            impl.display,
-            ev.requestor,
-            ev.property,
-            0,
-            0x7fffffff,
-            1,
-            AnyPropertyType,
-            &actual_type,
-            &actual_format,
-            &nitems,
-            &bytes_after,
-            &prop_data,
-        );
-        if (r == 0) {
-            defer _ = XFree(@ptrCast(prop_data));
-            drag.buf.clearRetainingCapacity();
-            drag.buf.appendSlice(world.allocator, prop_data[0..nitems]) catch {};
-        }
+    if (drag.view != view or drag.source != low32(msg.data.l[0]) or drag.dropped) return;
+    drag.accepted = null;
+    if (drag.targets.items.len > 0) {
+        const pos = low32(msg.data.l[2]);
+        var x: c_int = 0;
+        var y: c_int = 0;
+        var child: Window = 0;
+        _ = XTranslateCoordinates(impl.display, XDefaultRootWindow(impl.display), @intFromPtr(view.handle.?), @intCast(pos >> 16), @intCast(pos & 0xFFFF), &x, &y, &child);
+        drag.x = @floatFromInt(x);
+        drag.y = @floatFromInt(y);
+        _ = common.dispatchEvent(view, &.{ .data_offer = .{
+            .time = @as(f64, @floatFromInt(low32(msg.data.l[3]))) / 1000.0,
+            .x = drag.x,
+            .y = drag.y,
+            .clipboard = .drag,
+        } });
+        if (drag.view != view) return;
     }
+    sendXdnd(impl, view, impl.a_xdnd_status, drag.accepted != null);
+}
 
-    // Send XdndFinished to source
-    var reply = XEvent{
-        .client = .{
-            .type = ClientMessage_ev,
-            .serial = 0,
-            .send_event = 1,
-            .display = impl.display,
-            .window = drag.source,
-            .message_type = impl.a_xdnd_finished,
-            .format = 32,
-            .data = .{
-                .l = .{
-                    @intCast(ev.requestor),
-                    1, // accepted
-                    @intCast(impl.a_xdnd_action_copy),
-                    0,
-                    0,
-                },
-            },
-        },
+fn handleXdndDrop(impl: *WorldImpl, view: *root.View, msg: *XClientMessageEvent_t) void {
+    const drag = &impl.drag;
+    if (drag.view != view or drag.source != low32(msg.data.l[0]) or drag.dropped) return;
+    const index = drag.accepted orelse {
+        sendXdnd(impl, view, impl.a_xdnd_finished, false);
+        return endDrag(impl, view);
     };
-    _ = XSendEvent(impl.display, drag.source, 0, NoEventMask, &reply);
+    drag.dropped = true;
+    _ = XConvertSelection(impl.display, impl.a_xdnd_selection, drag.targets.items[index], impl.a_xdnd_selection, @intFromPtr(view.handle.?), low32(msg.data.l[2]));
     _ = XFlush(impl.display);
+}
 
-    // Dispatch data event
-    const dev = root.Event{ .data = .{
-        .time = @as(f64, @floatFromInt(ev.time)) / 1000.0,
-        .x = 0,
-        .y = 0,
-        .clipboard = .drag,
-        .type_index = drag.accepted_index,
-    } };
-    _ = common.dispatchEvent(view, &dev);
+fn handleXdndSelection(world: *root.World, impl: *WorldImpl, view: *root.View, ev: *XSelectionEvent_t) void {
+    const drag = &impl.drag;
+    if (drag.view != view or !drag.dropped) return;
+    const index = drag.accepted.?;
+    const ok = ev.target == drag.targets.items[index] and ev.property != 0 and readDrop(world, impl, ev);
+    if (ok) {
+        _ = common.dispatchEvent(view, &.{ .data = .{
+            .time = @as(f64, @floatFromInt(ev.time)) / 1000.0,
+            .x = drag.x,
+            .y = drag.y,
+            .clipboard = .drag,
+            .type_index = index,
+        } });
+        if (drag.view != view) return;
+    }
+    sendXdnd(impl, view, impl.a_xdnd_finished, ok);
+    endDrag(impl, view);
+}
+
+fn readDrop(world: *root.World, impl: *WorldImpl, ev: *XSelectionEvent_t) bool {
+    var actual_type: Atom = 0;
+    var actual_format: c_int = 0;
+    var nitems: c_ulong = 0;
+    var bytes_after: c_ulong = 0;
+    var prop_data: [*]u8 = undefined;
+    if (XGetWindowProperty(impl.display, ev.requestor, ev.property, 0, 0x7fffffff, 1, AnyPropertyType, &actual_type, &actual_format, &nitems, &bytes_after, &prop_data) != 0) return false;
+    if (actual_type == 0) return false;
+    defer _ = XFree(@ptrCast(prop_data));
+    if (actual_format != 8) return false;
+    impl.drag.buf.clearRetainingCapacity();
+    impl.drag.buf.appendSlice(world.allocator, prop_data[0..nitems]) catch return false;
+    return true;
 }
 
 fn getTimeNs() u64 {
@@ -1449,6 +1365,7 @@ pub fn deinitWorld(world: *root.World) void {
     impl.drag.type_strs.deinit(world.allocator);
     impl.drag.targets.deinit(world.allocator);
     impl.drag.buf.deinit(world.allocator);
+    impl.drop_types.deinit(world.allocator);
     if (impl.clipboard.owned_mime) |m| world.allocator.free(m);
     if (impl.clipboard.owned_data) |d| world.allocator.free(d);
     for (impl.clipboard.recv_type_strs.items) |s| world.allocator.free(s);
@@ -1701,6 +1618,12 @@ pub fn destroyView(view: *root.View) void {
         i -= 1;
         if (impl.timers.items[i].view == view) _ = impl.timers.swapRemove(i);
     }
+    i = impl.drop_types.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (impl.drop_types.items[i].view == view) _ = impl.drop_types.swapRemove(i);
+    }
+    endDrag(impl, view);
     if (view.handle) |h| {
         const win: Window = @intFromPtr(h);
         if (impl.xic_map.fetchRemove(win)) |kv| {
@@ -2046,8 +1969,13 @@ pub fn sendEvent(view: *root.View, event: *const root.Event) root.Status {
 }
 
 pub fn registerDropType(view: *root.View, mime_type: []const u8) root.Status {
-    _ = view;
-    _ = mime_type;
+    const impl = getWorldImpl(view.world) orelse return .bad_call;
+    const name = view.world.allocator.dupeSentinel(u8, mime_type, 0) catch return .no_memory;
+    defer view.world.allocator.free(name);
+    const atom = XInternAtom(impl.display, name, 0);
+    if (atom == 0) return .failure;
+    for (impl.drop_types.items) |t| if (t.view == view and t.atom == atom) return .success;
+    impl.drop_types.append(view.world.allocator, .{ .view = view, .atom = atom }) catch return .no_memory;
     return .success;
 }
 
@@ -2062,15 +1990,18 @@ pub fn paste(view: *root.View) root.Status {
 
 pub fn getNumClipboardTypes(view: *root.View, clipboard: root.Clipboard) u32 {
     const impl = getWorldImpl(view.world) orelse return 0;
-    if (clipboard != .general) return 0;
-    return @intCast(impl.clipboard.recv_type_strs.items.len);
+    return @intCast(typeStrs(impl, view, clipboard).len);
 }
 
 pub fn getClipboardType(view: *root.View, clipboard: root.Clipboard, type_index: u32) ?[]const u8 {
     const impl = getWorldImpl(view.world) orelse return null;
-    if (clipboard != .general) return null;
-    if (type_index >= impl.clipboard.recv_type_strs.items.len) return null;
-    return impl.clipboard.recv_type_strs.items[type_index];
+    const strs = typeStrs(impl, view, clipboard);
+    return if (type_index < strs.len) strs[type_index] else null;
+}
+
+fn typeStrs(impl: *WorldImpl, view: *root.View, clipboard: root.Clipboard) []const []u8 {
+    if (clipboard == .general) return impl.clipboard.recv_type_strs.items;
+    return if (impl.drag.view == view) impl.drag.type_strs.items else &.{};
 }
 
 pub fn acceptOffer(
@@ -2083,7 +2014,6 @@ pub fn acceptOffer(
     rw: u32,
     rh: u32,
 ) root.Status {
-    _ = offer;
     _ = action;
     _ = rx;
     _ = ry;
@@ -2091,6 +2021,12 @@ pub fn acceptOffer(
     _ = rh;
     const impl = getWorldImpl(view.world) orelse return .bad_call;
     const win: Window = @intFromPtr(view.handle orelse return .bad_call);
+    if (offer.clipboard == .drag) {
+        if (impl.drag.view != view or impl.drag.dropped) return .failure;
+        if (type_index >= impl.drag.targets.items.len) return .bad_parameter;
+        impl.drag.accepted = type_index;
+        return .success;
+    }
     if (type_index >= impl.clipboard.recv_targets.items.len) return .bad_parameter;
     const target = impl.clipboard.recv_targets.items[type_index];
     impl.clipboard.accepted_target = target;
@@ -2100,12 +2036,15 @@ pub fn acceptOffer(
 }
 
 pub fn rejectOffer(view: *root.View, offer: *const root.DataOfferEvent, rx: i32, ry: i32, rw: u32, rh: u32) root.Status {
-    _ = offer;
     _ = rx;
     _ = ry;
     _ = rw;
     _ = rh;
-    _ = getWorldImpl(view.world) orelse return .bad_call;
+    const impl = getWorldImpl(view.world) orelse return .bad_call;
+    if (offer.clipboard == .drag) {
+        if (impl.drag.view != view or impl.drag.dropped) return .failure;
+        impl.drag.accepted = null;
+    }
     return .success;
 }
 
@@ -2126,9 +2065,8 @@ pub fn setClipboard(view: *root.View, clipboard: root.Clipboard, mime_type: []co
 }
 
 pub fn getClipboard(view: *root.View, clipboard: root.Clipboard, type_index: u32) ?[]const u8 {
-    _ = type_index;
     const impl = getWorldImpl(view.world) orelse return null;
-    if (clipboard != .general) return null;
+    if (clipboard == .drag) return if (impl.drag.view == view and impl.drag.dropped and impl.drag.accepted == type_index) impl.drag.buf.items else null;
     if (impl.clipboard.recv_buf.items.len > 0) return impl.clipboard.recv_buf.items;
     return impl.clipboard.owned_data;
 }

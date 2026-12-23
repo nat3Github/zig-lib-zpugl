@@ -570,107 +570,116 @@ fn ensureTextEdit(view: *root.View, vi: *ViewImpl) void {
 }
 
 
-const DropTarget = extern struct {
-    vtbl: *const IDropTargetVtbl,
+const DropTarget = struct {
+    target: IDropTarget,
     refcount: u32,
     view: *root.View,
     formats: [8]c_short = undefined,
+    mimes: [8][]u8 = undefined,
     format_count: u8 = 0,
-    accepting: bool = false,
+    offered: [8]u8 = undefined,
+    offered_count: u8 = 0,
+    accepted: ?u32 = null,
+    data: std.ArrayListUnmanaged(u8) = .empty,
 };
 
-fn offersFormat(dt: *DropTarget, data: *IDataObject) bool {
-    for (dt.formats[0..dt.format_count]) |cf| {
-        var fmt = FORMATETC{ .cfFormat = cf, .ptd = null, .dwAspect = DVASPECT_CONTENT, .lindex = -1, .tymed = TYMED_HGLOBAL };
-        if (data.vtbl.QueryGetData(data, &fmt) == S_OK) return true;
-    }
-    return false;
+fn hglobalFormat(cf: c_short) FORMATETC {
+    return .{ .cfFormat = cf, .ptd = null, .dwAspect = DVASPECT_CONTENT, .lindex = -1, .tymed = TYMED_HGLOBAL };
 }
 
 fn dropQI(self: *IDropTarget, riid: REFIID, ppv: *?*anyopaque) callconv(.winapi) HRESULT {
     _ = riid;
     ppv.* = self;
-    const dt: *DropTarget = @ptrCast(@alignCast(self));
+    const dt: *DropTarget = @alignCast(@fieldParentPtr("target", self));
     dt.refcount +%= 1;
     return S_OK;
 }
 fn dropAddRef(self: *IDropTarget) callconv(.winapi) u32 {
-    const dt: *DropTarget = @ptrCast(@alignCast(self));
+    const dt: *DropTarget = @alignCast(@fieldParentPtr("target", self));
     dt.refcount +%= 1;
     return dt.refcount;
 }
 fn dropRelease(self: *IDropTarget) callconv(.winapi) u32 {
-    const dt: *DropTarget = @ptrCast(@alignCast(self));
+    const dt: *DropTarget = @alignCast(@fieldParentPtr("target", self));
     if (dt.refcount > 0) dt.refcount -%= 1;
     return dt.refcount;
 }
-fn emitOffer(view: *root.View, x: f64, y: f64) void {
-    const ev = root.Event{ .data_offer = .{
-        .time = 0,
-        .x = x,
-        .y = y,
-        .clipboard = .general,
-    } };
-    _ = common.dispatchEvent(view, &ev);
-}
-fn dropDragEnter(self: *IDropTarget, data: *IDataObject, _: DWORD, pt: POINTL, effect: *DWORD) callconv(.winapi) HRESULT {
-    const dt: *DropTarget = @ptrCast(@alignCast(self));
-    dt.accepting = offersFormat(dt, data);
-    effect.* = if (dt.accepting) DROPEFFECT_COPY else DROPEFFECT_NONE;
-    if (!dt.accepting) return S_OK;
+fn dropPoint(dt: *DropTarget, pt: POINTL) POINT {
     var p = POINT{ .x = pt.x, .y = pt.y };
     if (dt.view.handle) |h| _ = ScreenToClient(h, &p);
-    emitOffer(dt.view, @floatFromInt(p.x), @floatFromInt(p.y));
+    return p;
+}
+
+fn offerDrop(dt: *DropTarget, pt: POINTL, effect: *DWORD) void {
+    dt.accepted = null;
+    if (dt.offered_count > 0) {
+        const p = dropPoint(dt, pt);
+        _ = common.dispatchEvent(dt.view, &.{ .data_offer = .{ .time = 0, .x = @floatFromInt(p.x), .y = @floatFromInt(p.y), .clipboard = .drag } });
+    }
+    effect.* = if (dt.accepted != null) effect.* & DROPEFFECT_COPY else DROPEFFECT_NONE;
+}
+
+fn dropDragEnter(self: *IDropTarget, data: *IDataObject, _: DWORD, pt: POINTL, effect: *DWORD) callconv(.winapi) HRESULT {
+    const dt: *DropTarget = @alignCast(@fieldParentPtr("target", self));
+    dt.offered_count = 0;
+    dt.data.clearRetainingCapacity();
+    for (dt.formats[0..dt.format_count], 0..) |cf, i| {
+        var fmt = hglobalFormat(cf);
+        if (data.vtbl.QueryGetData(data, &fmt) != S_OK) continue;
+        dt.offered[dt.offered_count] = @intCast(i);
+        dt.offered_count += 1;
+    }
+    offerDrop(dt, pt, effect);
     return S_OK;
 }
 fn dropDragOver(self: *IDropTarget, _: DWORD, pt: POINTL, effect: *DWORD) callconv(.winapi) HRESULT {
-    const dt: *DropTarget = @ptrCast(@alignCast(self));
-    effect.* = if (dt.accepting) DROPEFFECT_COPY else DROPEFFECT_NONE;
-    if (!dt.accepting) return S_OK;
-    var p = POINT{ .x = pt.x, .y = pt.y };
-    if (dt.view.handle) |h| _ = ScreenToClient(h, &p);
-    emitOffer(dt.view, @floatFromInt(p.x), @floatFromInt(p.y));
+    offerDrop(@alignCast(@fieldParentPtr("target", self)), pt, effect);
     return S_OK;
 }
 fn dropDragLeave(self: *IDropTarget) callconv(.winapi) HRESULT {
-    const dt: *DropTarget = @ptrCast(@alignCast(self));
-    dt.accepting = false;
+    const dt: *DropTarget = @alignCast(@fieldParentPtr("target", self));
+    dt.accepted = null;
+    dt.offered_count = 0;
     return S_OK;
 }
 fn dropDrop(self: *IDropTarget, data: *IDataObject, _: DWORD, pt: POINTL, effect: *DWORD) callconv(.winapi) HRESULT {
-    const dt: *DropTarget = @ptrCast(@alignCast(self));
-    const accepting = dt.accepting and offersFormat(dt, data);
-    dt.accepting = false;
-    effect.* = if (accepting) DROPEFFECT_COPY else DROPEFFECT_NONE;
-    if (!accepting) return S_OK;
-    // Try to extract CF_UNICODETEXT
-    var fmt = FORMATETC{
-        .cfFormat = CF_UNICODETEXT_S,
-        .ptd = null,
-        .dwAspect = DVASPECT_CONTENT,
-        .lindex = -1,
-        .tymed = TYMED_HGLOBAL,
-    };
-    var med: STGMEDIUM = undefined;
-    const hr = data.vtbl.GetData(data, &fmt, &med);
-    if (hr == S_OK) {
-        defer ReleaseStgMedium(&med);
-        if (GlobalLock(med.u.hGlobal)) |p| {
-            defer _ = GlobalUnlock(med.u.hGlobal);
-            const u16_ptr: [*:0]const u16 = @ptrCast(@alignCast(p));
-            const len = std.mem.indexOfSentinel(u16, 0, u16_ptr);
-            if (getWorldImpl(dt.view.world)) |wi| {
-                wi.clip_buf.clearRetainingCapacity();
-                wi.clip_buf.ensureTotalCapacity(dt.view.world.allocator, len * 3 + 1) catch return S_OK;
-                const written = std.unicode.utf16LeToUtf8(wi.clip_buf.allocatedSlice(), u16_ptr[0..len]) catch return S_OK;
-                wi.clip_buf.items.len = written;
-            }
-        }
+    const dt: *DropTarget = @alignCast(@fieldParentPtr("target", self));
+    const allowed = effect.* & DROPEFFECT_COPY;
+    effect.* = DROPEFFECT_NONE;
+    const index = dt.accepted orelse return S_OK;
+    if (allowed != 0 and readDrop(dt, data, dt.formats[dt.offered[index]])) {
+        const p = dropPoint(dt, pt);
+        _ = common.dispatchEvent(dt.view, &.{ .data = .{ .time = 0, .x = @floatFromInt(p.x), .y = @floatFromInt(p.y), .clipboard = .drag, .type_index = index } });
+        effect.* = allowed;
     }
-    var p = POINT{ .x = pt.x, .y = pt.y };
-    if (dt.view.handle) |h| _ = ScreenToClient(h, &p);
-    emitOffer(dt.view, @floatFromInt(p.x), @floatFromInt(p.y));
     return S_OK;
+}
+
+fn readDrop(dt: *DropTarget, data: *IDataObject, cf: c_short) bool {
+    var fmt = hglobalFormat(cf);
+    var med: STGMEDIUM = undefined;
+    if (data.vtbl.GetData(data, &fmt, &med) != S_OK) return false;
+    defer ReleaseStgMedium(&med);
+    if (med.tymed != TYMED_HGLOBAL) return false;
+    const size = GlobalSize(med.u.hGlobal);
+    const p = GlobalLock(med.u.hGlobal) orelse return false;
+    defer _ = GlobalUnlock(med.u.hGlobal);
+    const allocator = dt.view.world.allocator;
+    dt.data.clearRetainingCapacity();
+    if (cf != CF_UNICODETEXT_S) {
+        dt.data.appendSlice(allocator, @as([*]const u8, @ptrCast(p))[0..size]) catch return false;
+        return true;
+    }
+    const text = @as([*]const u16, @ptrCast(@alignCast(p)))[0 .. size / 2];
+    const len = std.mem.findScalar(u16, text, 0) orelse text.len;
+    dt.data.ensureTotalCapacity(allocator, len * 3) catch return false;
+    dt.data.items.len = std.unicode.utf16LeToUtf8(dt.data.allocatedSlice(), text[0..len]) catch return false;
+    return true;
+}
+
+fn dropTarget(view: *root.View) ?*DropTarget {
+    const vi: *ViewImpl = @ptrCast(@alignCast(view.impl orelse return null));
+    return if (vi.drop_registered) &vi.drop_target else null;
 }
 
 const drop_target_vtbl = IDropTargetVtbl{
@@ -1316,7 +1325,12 @@ pub fn destroyView(view: *root.View) void {
     if (view.handle) |h| {
         if (view.impl) |p| {
             const vi: *ViewImpl = @ptrCast(@alignCast(p));
-            if (vi.drop_registered) _ = RevokeDragDrop(h);
+            if (dropTarget(view)) |dt| {
+                _ = RevokeDragDrop(h);
+                vi.drop_registered = false;
+                for (dt.mimes[0..dt.format_count]) |m| view.world.allocator.free(m);
+                dt.data.deinit(view.world.allocator);
+            }
         }
         if (getWindowExStyle(h) & WS_EX_DLGMODALFRAME != 0) _ = EnableWindow(GetWindow(h, GW_OWNER), 1);
         view.style.mapped = false;
@@ -1578,17 +1592,17 @@ pub fn registerDropType(view: *root.View, mime_type: []const u8) root.Status {
     if (cf == 0) return .failure;
     if (!vi.drop_registered) {
         vi.drop_target = .{
-            .vtbl = &drop_target_vtbl,
+            .target = .{ .vtbl = &drop_target_vtbl },
             .refcount = 1,
             .view = view,
         };
-        const dt_ptr: *IDropTarget = @ptrCast(@alignCast(&vi.drop_target));
-        if (RegisterDragDrop(hwnd, dt_ptr) != S_OK) return .failure;
+        if (RegisterDragDrop(hwnd, &vi.drop_target.target) != S_OK) return .failure;
         vi.drop_registered = true;
     }
     const dt = &vi.drop_target;
     if (std.mem.findScalar(c_short, dt.formats[0..dt.format_count], cf) != null) return .success;
     if (dt.format_count == dt.formats.len) return .no_memory;
+    dt.mimes[dt.format_count] = view.world.allocator.dupe(u8, mime_type) catch return .no_memory;
     dt.formats[dt.format_count] = cf;
     dt.format_count += 1;
     return .success;
@@ -1618,14 +1632,16 @@ pub fn paste(view: *root.View) root.Status {
 }
 
 pub fn getNumClipboardTypes(view: *root.View, clipboard: root.Clipboard) u32 {
-    _ = view;
-    if (clipboard != .general) return 0;
+    if (clipboard == .drag) return if (dropTarget(view)) |dt| dt.offered_count else 0;
     return if (IsClipboardFormatAvailable(CF_UNICODETEXT) != 0) 1 else 0;
 }
 
 pub fn getClipboardType(view: *root.View, clipboard: root.Clipboard, type_index: u32) ?[]const u8 {
-    _ = view;
-    if (clipboard != .general or type_index != 0) return null;
+    if (clipboard == .drag) {
+        const dt = dropTarget(view) orelse return null;
+        return if (type_index < dt.offered_count) dt.mimes[dt.offered[type_index]] else null;
+    }
+    if (type_index != 0) return null;
     if (IsClipboardFormatAvailable(CF_UNICODETEXT) == 0) return null;
     return "text/plain";
 }
@@ -1656,12 +1672,17 @@ pub fn acceptOffer(
     rw: u32,
     rh: u32,
 ) root.Status {
-    _ = offer;
     _ = action;
     _ = rx;
     _ = ry;
     _ = rw;
     _ = rh;
+    if (offer.clipboard == .drag) {
+        const dt = dropTarget(view) orelse return .failure;
+        if (type_index >= dt.offered_count) return .bad_parameter;
+        dt.accepted = type_index;
+        return .success;
+    }
     if (type_index != 0) return .bad_parameter;
     const wi = getWorldImpl(view.world) orelse return .failure;
     if (wi.clip_buf.items.len == 0) {
@@ -1679,12 +1700,11 @@ pub fn acceptOffer(
 }
 
 pub fn rejectOffer(view: *root.View, offer: *const root.DataOfferEvent, rx: i32, ry: i32, rw: u32, rh: u32) root.Status {
-    _ = view;
-    _ = offer;
     _ = rx;
     _ = ry;
     _ = rw;
     _ = rh;
+    if (offer.clipboard == .drag) (dropTarget(view) orelse return .failure).accepted = null;
     return .success;
 }
 
@@ -1716,8 +1736,10 @@ pub fn setClipboard(view: *root.View, clipboard: root.Clipboard, mime_type: []co
 }
 
 pub fn getClipboard(view: *root.View, clipboard: root.Clipboard, type_index: u32) ?[]const u8 {
-    _ = type_index;
-    if (clipboard != .general) return null;
+    if (clipboard == .drag) {
+        const dt = dropTarget(view) orelse return null;
+        return if (dt.accepted == type_index) dt.data.items else null;
+    }
     const impl = getWorldImpl(view.world) orelse return null;
     if (impl.clip_buf.items.len > 0) return impl.clip_buf.items;
     return readClipboardUtf8(view.world);
