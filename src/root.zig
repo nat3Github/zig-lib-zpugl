@@ -734,6 +734,8 @@ pub const View = struct {
         backend.destroyView(self);
         self.handle = null;
         self.visible = false;
+        self.style.mapped = false;
+        self.style.hidden = false;
         self.configured = false;
     }
 
