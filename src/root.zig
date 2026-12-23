@@ -614,6 +614,7 @@ pub const View = struct {
     strings: [string_hint_count]?[:0]u8 = @splat(null),
     style: ViewStyleFlags = .{},
     last_configure: ConfigureEvent = .{ .x = 0, .y = 0, .width = 0, .height = 0, .style = .{} },
+    last_occluded: bool = false,
     configured: bool = false,
     occluded: bool = false,
     visible: bool = false,
@@ -841,7 +842,7 @@ pub const View = struct {
     }
 
     pub fn getVisible(self: *View) bool {
-        return self.visible;
+        return self.visible and !self.style.hidden;
     }
 
     pub fn getNativeView(self: *View) NativeView {
@@ -1070,6 +1071,9 @@ pub const common = struct {
                 ev.style = style;
                 return dispatchEvent(view, &.{ .configure = ev });
             }
+            const occluded = view.isOccluded();
+            if (view.configured and occluded == view.last_occluded and std.meta.eql(view.last_configure, event.configure)) return .success;
+            view.last_occluded = occluded;
             view.last_configure = event.configure;
             view.configured = true;
         }
