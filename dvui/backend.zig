@@ -229,8 +229,18 @@ fn isGl(self: *const Core) bool {
 
 fn readScale(self: *Core) void {
     const s: f32 = self.scale_override orelse @floatCast(zpugl.backend_impl.getScaleFactor(self.view));
-    if (s > 0) self.scale = s;
+    if (s > 0 and s != self.scale) {
+        self.scale = s;
+        if (self.sim_state == null) self.scaleChanged();
+    }
     self.size = self.natural.scale(self.scale, dvui.Size.Physical);
+}
+
+fn scaleChanged(self: *Core) void {
+    if (self.view.getParent() != 0) return self.fitChildView();
+    if (builtin.os.tag.isDarwin()) return;
+    const px = self.view.getSizeHint(.current_size);
+    self.natural = .{ .w = @as(f32, @floatFromInt(px.width)) / self.scale, .h = @as(f32, @floatFromInt(px.height)) / self.scale };
 }
 
 fn finishCreate(self: *Core) void {
