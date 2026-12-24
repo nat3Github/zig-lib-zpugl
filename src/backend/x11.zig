@@ -1005,7 +1005,11 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
                 handleXdndDrop(impl, view, &xev.client);
             }
         },
-        MapNotify, UnmapNotify => common.dispatchStyle(view, xev.type == MapNotify, view.style.hidden),
+        MapNotify, UnmapNotify => {
+            // The server sends no Expose to a window that is mapped behind others.
+            if (xev.type == MapNotify) _ = obscureView(view);
+            common.dispatchStyle(view, xev.type == MapNotify, view.style.hidden);
+        },
         VisibilityNotify => common.dispatchOccluded(view, xev.visibility.state == VisibilityFullyObscured),
         PropertyNotify_ev => if (xev.property.atom == impl.a_net_wm_state) {
             view.style.hidden = hasState(impl, @intCast(win_id), impl.a_net_wm_state_hidden);
@@ -1563,12 +1567,13 @@ fn applyWMSizeHints(display: *Display, win: Window, view: *root.View, placed: bo
     const place = placed and view.parent == 0 and pos.x != std.math.minInt(i16) and pos.y != std.math.minInt(i16);
     const hints = XAllocSizeHints() orelse return;
     defer _ = XFree(hints);
-    hints.flags = 0;
+    // A window manager places the client at the position of XMoveWindow, with any other gravity its frame.
+    hints.flags = PWinGravity;
+    hints.win_gravity = StaticGravity;
     if (place) {
-        hints.flags |= USPosition | PWinGravity;
+        hints.flags |= USPosition;
         hints.x = pos.x;
         hints.y = pos.y;
-        hints.win_gravity = StaticGravity;
     }
     if (view.getHint(.resizable) == 0) {
         hints.flags |= PBaseSize | PMinSize | PMaxSize;
