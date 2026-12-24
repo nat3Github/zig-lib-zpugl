@@ -161,7 +161,7 @@ pub fn create(allocator: std.mem.Allocator, opts: Options) !*Core {
         self.finishCreate();
         return self;
     }
-    const world = try zpugl.World.init(opts.world_allocator orelse allocator, if (opts.parent == null) .program else .module, .{});
+    const world = try zpugl.World.init(opts.world_allocator orelse allocator, if (opts.parent == null) .program else .module, .{ .threads = true });
     errdefer world.deinit();
     self.* = .{ .world = world, .view = undefined, .gl = undefined, .natural = natural, .size = .{ .w = natural.w, .h = natural.h }, .allocator = allocator, .headless = opts.headless };
 

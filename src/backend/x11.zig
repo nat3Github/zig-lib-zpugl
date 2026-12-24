@@ -596,7 +596,7 @@ fn getWorldImpl(world: *root.World) ?*WorldImpl {
 
 fn getOrInitWorldImpl(world: *root.World) !*WorldImpl {
     if (world.impl) |p| return @ptrCast(@alignCast(p));
-    if (world.type == .program) _ = XInitThreads();
+    if (world.type == .program and world.flags.threads) _ = XInitThreads();
     const display = XOpenDisplay(null) orelse return error.NoDisplay;
     const impl = try world.allocator.create(WorldImpl);
     impl.* = .{
