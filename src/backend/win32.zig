@@ -622,7 +622,7 @@ fn offerDrop(dt: *DropTarget, pt: POINTL, effect: *DWORD) void {
     dt.accepted = null;
     if (dt.offered_count > 0) {
         const p = dropPoint(dt, pt);
-        _ = common.dispatchEvent(dt.view, &.{ .data_offer = .{ .time = 0, .x = @floatFromInt(p.x), .y = @floatFromInt(p.y), .clipboard = .drag } });
+        _ = common.dispatchEvent(dt.view, &.{ .data_offer = .{ .time = getTime(dt.view.world), .x = @floatFromInt(p.x), .y = @floatFromInt(p.y), .clipboard = .drag } });
     }
     effect.* = if (dt.accepted != null) effect.* & DROPEFFECT_COPY else DROPEFFECT_NONE;
 }
@@ -657,7 +657,7 @@ fn dropDrop(self: *IDropTarget, data: *IDataObject, _: DWORD, pt: POINTL, effect
     const index = dt.accepted orelse return S_OK;
     if (allowed != 0 and readDrop(dt, data, dt.formats[dt.offered[index]])) {
         const p = dropPoint(dt, pt);
-        _ = common.dispatchEvent(dt.view, &.{ .data = .{ .time = 0, .x = @floatFromInt(p.x), .y = @floatFromInt(p.y), .clipboard = .drag, .type_index = index } });
+        _ = common.dispatchEvent(dt.view, &.{ .data = .{ .time = getTime(dt.view.world), .x = @floatFromInt(p.x), .y = @floatFromInt(p.y), .clipboard = .drag, .type_index = index } });
         effect.* = allowed;
     }
     return S_OK;
@@ -864,6 +864,19 @@ fn unshifted(vk: UINT, scan: UINT) u32 {
 
 // --- WndProc ---
 
+const Pointer = struct {
+    client: POINT = .{ .x = 0, .y = 0 },
+    root: POINT = .{ .x = 0, .y = 0 },
+};
+
+fn pointerIn(hwnd: HWND) Pointer {
+    var at: Pointer = .{};
+    _ = GetCursorPos(&at.root);
+    at.client = at.root;
+    _ = ScreenToClient(hwnd, &at.client);
+    return at;
+}
+
 fn crossing(time: f64, x: f64, y: f64, mods: root.Mods) root.CrossingEvent {
     return .{ .time = time, .x = x, .y = y, .root_x = x, .root_y = y, .state = mods, .mode = .normal };
 }
@@ -1024,9 +1037,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
         },
         WM_MOUSELEAVE => {
             if (getOrInitViewImpl(view)) |vi| vi.mouse_tracked = false;
-            var pt = POINT{ .x = 0, .y = 0 };
-            _ = GetCursorPos(&pt);
-            _ = ScreenToClient(hwnd, &pt);
+            const pt = pointerIn(hwnd).client;
             _ = common.dispatchEvent(view, &root.Event{ .pointer_out = crossing(now, @floatFromInt(pt.x), @floatFromInt(pt.y), mods) });
             return 0;
         },
@@ -1075,7 +1086,8 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
         WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP => {
             const press = msg == WM_KEYDOWN or msg == WM_SYSKEYDOWN;
             if (press and repeatIgnored(view, lParam)) return 0;
-            const ev: root.KeyEvent = .{ .time = now, .x = 0, .y = 0, .root_x = 0, .root_y = 0, .state = mods, .keycode = @intCast((lParam >> 16) & 0xFF), .key = vkToKey(wParam, lParam) };
+            const at = pointerIn(hwnd);
+            const ev: root.KeyEvent = .{ .time = now, .x = @floatFromInt(at.client.x), .y = @floatFromInt(at.client.y), .root_x = @floatFromInt(at.root.x), .root_y = @floatFromInt(at.root.y), .state = mods, .keycode = @intCast((lParam >> 16) & 0xFF), .key = vkToKey(wParam, lParam) };
             _ = common.dispatchEvent(view, &if (press) root.Event{ .key_press = ev } else root.Event{ .key_release = ev });
             return 0;
         },
@@ -1106,12 +1118,13 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
                 const n = std.unicode.utf8Encode(@intCast(cp), &buf) catch return 0;
                 var str8: [8]u8 = @splat(0);
                 @memcpy(str8[0..n], buf[0..n]);
+                const at = pointerIn(hwnd);
                 _ = common.dispatchEvent(view, &root.Event{ .text = .{
                     .time = now,
-                    .x = 0,
-                    .y = 0,
-                    .root_x = 0,
-                    .root_y = 0,
+                    .x = @floatFromInt(at.client.x),
+                    .y = @floatFromInt(at.client.y),
+                    .root_x = @floatFromInt(at.root.x),
+                    .root_y = @floatFromInt(at.root.y),
                     .state = mods,
                     .keycode = 0,
                     .character = cp,
@@ -1169,6 +1182,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
                             var buf8: [512]u8 = undefined;
                             const n = std.unicode.utf16LeToUtf8(&buf8, buf16[0..u16_count]) catch 0;
                             if (n > 0) {
+                                const at = pointerIn(hwnd);
                                 // Iterate codepoints, emit each as text event
                                 var i: usize = 0;
                                 while (i < n) {
@@ -1179,10 +1193,10 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
                                     @memcpy(str8[0..cp_len], buf8[i .. i + cp_len]);
                                     _ = common.dispatchEvent(view, &root.Event{ .text = .{
                                         .time = now,
-                                        .x = 0,
-                                        .y = 0,
-                                        .root_x = 0,
-                                        .root_y = 0,
+                                        .x = @floatFromInt(at.client.x),
+                                        .y = @floatFromInt(at.client.y),
+                                        .root_x = @floatFromInt(at.root.x),
+                                        .root_y = @floatFromInt(at.root.y),
                                         .state = mods,
                                         .keycode = 0,
                                         .character = cp,
@@ -1433,6 +1447,8 @@ pub fn getWindowPosition(view: *root.View) ?root.Point {
 pub fn setViewPosition(view: *root.View, x: i32, y: i32) root.Status {
     const hwnd = view.handle orelse return .bad_call;
     _ = SetWindowPos(hwnd, null, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+    // Windows sometimes sends no WM_MOVE to a child of a hidden host. The same configure twice is dropped.
+    realized(view);
     return .success;
 }
 
@@ -1665,7 +1681,7 @@ pub fn paste(view: *root.View) root.Status {
     if (IsClipboardFormatAvailable(CF_UNICODETEXT) == 0) return .failure;
     if (readClipboardUtf8(view.world) == null) return .failure;
     const offer = root.Event{ .data_offer = .{
-        .time = 0,
+        .time = getTime(view.world),
         .x = 0,
         .y = 0,
         .clipboard = .general,
@@ -1732,7 +1748,7 @@ pub fn acceptOffer(
         if (readClipboardUtf8(view.world) == null) return .failure;
     }
     const dev = root.Event{ .data = .{
-        .time = 0,
+        .time = getTime(view.world),
         .x = 0,
         .y = 0,
         .clipboard = .general,
