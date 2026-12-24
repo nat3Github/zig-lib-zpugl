@@ -176,11 +176,11 @@ inline fn setIvarPtr(self: c.id, ptr: ?*anyopaque) void {
 inline fn timerIvarSet(self: c.id, view_ptr: ?*anyopaque, id: usize) void {
     const v_ivar = c.object_getInstanceVariable(self, "zigView", null);
     c.object_setIvar(self, v_ivar, @ptrCast(@alignCast(view_ptr)));
-    timerIdPtr(self).* = id;
+    wordIvar(self, "timerId").* = id;
 }
 
-inline fn timerIdPtr(self: c.id) *usize {
-    const ivar = c.class_getInstanceVariable(c.object_getClass(self), "timerId");
+inline fn wordIvar(self: c.id, name: [:0]const u8) *usize {
+    const ivar = c.class_getInstanceVariable(c.object_getClass(self), name);
     return @ptrFromInt(@intFromPtr(self) + @as(usize, @intCast(c.ivar_getOffset(ivar))));
 }
 
@@ -188,7 +188,7 @@ inline fn timerIvarGet(self: c.id) struct { view: ?*anyopaque, id: usize } {
     const v_ivar = c.object_getInstanceVariable(self, "zigView", null);
     return .{
         .view = @ptrCast(c.object_getIvar(self, v_ivar)),
-        .id = timerIdPtr(self).*,
+        .id = wordIvar(self, "timerId").*,
     };
 }
 
@@ -228,11 +228,16 @@ fn impSetFrameSize(self: c.id, _: c.SEL, new_size: NSSize) callconv(.c) void {
     sendConfigure(self, false);
 }
 
+/// isZoomed is always true for a window without a resizable frame.
+fn resizableWindow(win: objc.Object) bool {
+    return win.msgSend(NSUInteger, "styleMask", .{}) & NSWindowStyleMaskResizable != 0;
+}
+
 fn windowState(self: c.id) u32 {
     const win = ownWindow(@intFromPtr(self)) orelse return 0;
     const level = win.msgSend(NSInteger, "level", .{});
     const fullscreen = (win.msgSend(NSUInteger, "styleMask", .{}) & NSWindowStyleMaskFullScreen) != 0;
-    const zoomed = !fullscreen and win.msgSend(bool, "isZoomed", .{});
+    const zoomed = !fullscreen and resizableWindow(win) and win.msgSend(bool, "isZoomed", .{});
     const flags: ViewStyleFlags = .{
         .mapped = win.msgSend(bool, "isVisible", .{}),
         .hidden = win.msgSend(bool, "isMiniaturized", .{}),
@@ -273,6 +278,32 @@ fn impSetFrameOrigin(self: c.id, _: c.SEL, origin: NSPoint) callconv(.c) void {
 }
 
 fn impWindowStateChanged(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
+    sendConfigure(self, false);
+}
+
+const FullscreenChange = enum(usize) { none, running, running_with_pending_style };
+
+fn impFullscreenWillChange(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
+    wordIvar(self, "fullscreenChange").* = @backingInt(FullscreenChange.running);
+}
+
+/// toggleFullScreen has no effect inside this notification, so a pending style is applied by the run loop.
+fn impFullscreenDidChange(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
+    const change = wordIvar(self, "fullscreenChange");
+    if (change.* == @backingInt(FullscreenChange.running_with_pending_style)) {
+        objFromId(self).msgSend(void, "performSelectorOnMainThread:withObject:waitUntilDone:", .{ objc.sel("zpuglApplyPendingStyle"), @as(c.id, null), false });
+    } else change.* = @backingInt(FullscreenChange.none);
+    sendConfigure(self, false);
+}
+
+fn impApplyPendingStyle(self: c.id, _: c.SEL) callconv(.c) void {
+    wordIvar(self, "fullscreenChange").* = @backingInt(FullscreenChange.none);
+    zpugl_mac_set_view_style(@intFromPtr(self), @intCast(wordIvar(self, "pendingStyle").*));
+    sendConfigure(self, false);
+}
+
+fn impFullscreenDidFail(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
+    wordIvar(self, "fullscreenChange").* = @backingInt(FullscreenChange.none);
     sendConfigure(self, false);
 }
 
@@ -882,12 +913,21 @@ fn ensureViewClass() objc.Class {
     _ = cls.addIvar("textInputRectY");
     _ = cls.addIvar("textInputRectW");
     _ = cls.addIvar("textInputRectH");
+    _ = cls.addIvar("fullscreenChange");
+    _ = cls.addIvar("pendingStyle");
     std.debug.assert(cls.addMethod("acceptsFirstResponder", impAcceptsFirstResponder));
     std.debug.assert(cls.addMethod("isFlipped", impIsFlipped));
     std.debug.assert(cls.addMethod("windowShouldClose:", impWindowShouldClose));
     std.debug.assert(cls.addMethod("windowDidMiniaturize:", impWindowStateChanged));
     std.debug.assert(cls.addMethod("windowDidDeminiaturize:", impWindowStateChanged));
     std.debug.assert(cls.addMethod("windowDidMove:", impWindowStateChanged));
+    std.debug.assert(cls.addMethod("windowWillEnterFullScreen:", impFullscreenWillChange));
+    std.debug.assert(cls.addMethod("windowWillExitFullScreen:", impFullscreenWillChange));
+    std.debug.assert(cls.addMethod("windowDidEnterFullScreen:", impFullscreenDidChange));
+    std.debug.assert(cls.addMethod("windowDidExitFullScreen:", impFullscreenDidChange));
+    std.debug.assert(cls.addMethod("zpuglApplyPendingStyle", impApplyPendingStyle));
+    std.debug.assert(cls.addMethod("windowDidFailToEnterFullScreen:", impFullscreenDidFail));
+    std.debug.assert(cls.addMethod("windowDidFailToExitFullScreen:", impFullscreenDidFail));
     std.debug.assert(cls.addMethod("windowWillStartLiveResize:", impWindowWillStartLiveResize));
     std.debug.assert(cls.addMethod("windowDidEndLiveResize:", impWindowDidEndLiveResize));
     std.debug.assert(cls.addMethod("windowWillResize:toSize:", impWindowWillResize));
@@ -952,23 +992,18 @@ fn impMakeBackingLayer(self: c.id, _: c.SEL) callconv(.c) c.id {
     return layer.value;
 }
 
-fn displayRequestedPtr(self: c.id) *usize {
-    const ivar = c.class_getInstanceVariable(c.object_getClass(self), "displayRequested");
-    return @ptrFromInt(@intFromPtr(self) + @as(usize, @intCast(c.ivar_getOffset(ivar))));
-}
-
 fn impMetalSetNeedsDisplay(self: c.id, _: c.SEL, flag: bool) callconv(.c) void {
-    if (flag) displayRequestedPtr(self).* = 1;
+    if (flag) wordIvar(self, "displayRequested").* = 1;
     objFromId(self).msgSendSuper(ensureViewClass(), void, "setNeedsDisplay:", .{flag});
 }
 
 fn impMetalSetNeedsDisplayInRect(self: c.id, _: c.SEL, rect: NSRect) callconv(.c) void {
-    displayRequestedPtr(self).* = 1;
+    wordIvar(self, "displayRequested").* = 1;
     objFromId(self).msgSendSuper(ensureViewClass(), void, "setNeedsDisplayInRect:", .{rect});
 }
 
 fn impMetalDisplayLayer(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
-    const requested = displayRequestedPtr(self);
+    const requested = wordIvar(self, "displayRequested");
     if (requested.* == 0) return;
     requested.* = 0;
     exposeIfVisible(self, objFromId(self).msgSend(NSRect, "bounds", .{}));
@@ -1478,17 +1513,32 @@ export fn zpugl_mac_get_time() f64 {
     return nsClass("NSDate").msgSend(NSTimeInterval, "timeIntervalSinceReferenceDate", .{});
 }
 
+/// AppKit ignores toggleFullScreen while a fullscreen animation runs, the style is applied when it ends.
 export fn zpugl_mac_set_view_style(native: usize, flags: u32) void {
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
     const win = ownWindow(native) orelse return;
-    const f: ViewStyleFlags = @bitCast(flags);
-    win.msgSend(void, "setLevel:", .{@as(NSInteger, if (f.above) NSFloatingWindowLevel else NSNormalWindowLevel)});
-    if (f.hidden != win.msgSend(bool, "isMiniaturized", .{})) win.msgSend(void, if (f.hidden) "miniaturize:" else "deminiaturize:", .{@as(c.id, null)});
-    const is_fs = (win.msgSend(NSUInteger, "styleMask", .{}) & NSWindowStyleMaskFullScreen) != 0;
-    if (f.fullscreen != is_fs) win.msgSend(void, "toggleFullScreen:", .{@as(c.id, null)});
-    if ((f.tall and f.wide) != win.msgSend(bool, "isZoomed", .{})) win.msgSend(void, "zoom:", .{@as(c.id, null)});
+    var f: ViewStyleFlags = @bitCast(flags);
     if (f.demanding) _ = nsApp().msgSend(NSInteger, "requestUserAttention:", .{@as(NSUInteger, 10)});
+    f.demanding = false;
+    const self: c.id = @ptrFromInt(native);
+    if (deferStyle(self, f)) return;
+    const old: ViewStyleFlags = @bitCast(windowState(self));
+    win.msgSend(void, "setLevel:", .{if (f.above) NSFloatingWindowLevel else if (f.below) NSNormalWindowLevel - 1 else NSNormalWindowLevel});
+    if (f.hidden != old.hidden) win.msgSend(void, if (f.hidden) "miniaturize:" else "deminiaturize:", .{@as(c.id, null)});
+    if (f.fullscreen != old.fullscreen) {
+        win.msgSend(void, "toggleFullScreen:", .{@as(c.id, null)});
+        if (deferStyle(self, f)) return;
+    }
+    if (resizableWindow(win) and !f.fullscreen and (f.tall and f.wide) != (old.tall and old.wide)) win.msgSend(void, "zoom:", .{@as(c.id, null)});
+}
+
+fn deferStyle(self: c.id, f: ViewStyleFlags) bool {
+    const change = wordIvar(self, "fullscreenChange");
+    if (change.* == @backingInt(FullscreenChange.none)) return false;
+    change.* = @backingInt(FullscreenChange.running_with_pending_style);
+    wordIvar(self, "pendingStyle").* = @as(u32, @bitCast(f));
+    return true;
 }
 
 export fn zpugl_mac_send_close(native: usize) u32 {
