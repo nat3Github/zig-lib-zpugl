@@ -194,8 +194,12 @@ inline fn timerIvarGet(self: c.id) struct { view: ?*anyopaque, id: usize } {
 
 // --- Method implementations ---
 
-fn impAcceptsFirstResponder(_: c.id, _: c.SEL) callconv(.c) bool {
-    return true;
+/// false while the text proxy is first responder, a click would take the focus from it and give it back.
+fn impAcceptsFirstResponder(self: c.id, _: c.SEL) callconv(.c) bool {
+    const proxy = textProxy(self);
+    if (proxy == null or !textInputActive(self)) return true;
+    const win = objFromId(self).msgSend(c.id, "window", .{}) orelse return true;
+    return objFromId(win).msgSend(c.id, "firstResponder", .{}) != proxy;
 }
 fn impIsFlipped(_: c.id, _: c.SEL) callconv(.c) bool {
     return true;
@@ -344,9 +348,16 @@ fn impOcclusionChanged(self: c.id, _: c.SEL, note: c.id) callconv(.c) void {
     sendConfigure(self, false);
 }
 
-fn occlusionName() objc.Object {
-    return nsClass("NSString").msgSend(objc.Object, "stringWithUTF8String:", .{@as([*:0]const u8, "NSWindowDidChangeOcclusionStateNotification")});
+fn impKeyWindowChanged(self: c.id, _: c.SEL, note: c.id) callconv(.c) void {
+    const win = objFromId(self).msgSend(c.id, "window", .{}) orelse return;
+    if (objFromId(note).msgSend(c.id, "object", .{}) == win) setFocused(self, zpugl_mac_has_focus(@intFromPtr(self)));
 }
+
+const window_notes = [_]struct { [*:0]const u8, [:0]const u8 }{
+    .{ "NSWindowDidChangeOcclusionStateNotification", "zpuglOcclusionChanged:" },
+    .{ "NSWindowDidBecomeKeyNotification", "zpuglKeyWindowChanged:" },
+    .{ "NSWindowDidResignKeyNotification", "zpuglKeyWindowChanged:" },
+};
 
 const NSWindowOcclusionStateVisible: NSUInteger = 1 << 1;
 
@@ -359,9 +370,7 @@ export fn zpugl_mac_is_occluded(native: usize) bool {
 
 fn buttonImpl(self: c.id, event: c.id, press: bool, btn: u32) void {
     const ev = objFromId(event);
-    const win_pt = ev.msgSend(NSPoint, "locationInWindow", .{});
-    const obj = objFromId(self);
-    const p = obj.msgSend(NSPoint, "convertPoint:fromView:", .{ win_pt, @as(c.id, null) });
+    const p = eventPoint(self, ev);
     const time = ev.msgSend(NSTimeInterval, "timestamp", .{});
     const flags = ev.msgSend(NSUInteger, "modifierFlags", .{});
     if (ivarPtr(self)) |zp| zpugl_on_button(zp, press, time, p.x, p.y, btn, modsFromFlags(flags));
@@ -393,9 +402,7 @@ fn impOtherMouseUp(self: c.id, _: c.SEL, ev: c.id) callconv(.c) void {
 
 fn motionImpl(self: c.id, event: c.id) void {
     const ev = objFromId(event);
-    const win_pt = ev.msgSend(NSPoint, "locationInWindow", .{});
-    const obj = objFromId(self);
-    const p = obj.msgSend(NSPoint, "convertPoint:fromView:", .{ win_pt, @as(c.id, null) });
+    const p = eventPoint(self, ev);
     const time = ev.msgSend(NSTimeInterval, "timestamp", .{});
     const flags = ev.msgSend(NSUInteger, "modifierFlags", .{});
     if (ivarPtr(self)) |zp| zpugl_on_motion(zp, time, p.x, p.y, modsFromFlags(flags));
@@ -416,15 +423,22 @@ fn impOtherMouseDragged(self: c.id, _: c.SEL, ev: c.id) callconv(.c) void {
 
 fn impScrollWheel(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     const ev = objFromId(event);
-    const win_pt = ev.msgSend(NSPoint, "locationInWindow", .{});
-    const obj = objFromId(self);
-    const p = obj.msgSend(NSPoint, "convertPoint:fromView:", .{ win_pt, @as(c.id, null) });
+    const p = eventPoint(self, ev);
     const div: CGFloat = if (ev.msgSend(bool, "hasPreciseScrollingDeltas", .{})) 20 else 1;
     const dx = ev.msgSend(CGFloat, "scrollingDeltaX", .{}) / div;
     const dy = ev.msgSend(CGFloat, "scrollingDeltaY", .{}) / div;
     const time = ev.msgSend(NSTimeInterval, "timestamp", .{});
     const flags = ev.msgSend(NSUInteger, "modifierFlags", .{});
     if (ivarPtr(self)) |zp| zpugl_on_scroll(zp, time, p.x, p.y, dx, dy, modsFromFlags(flags));
+}
+
+fn eventPoint(self: c.id, ev: objc.Object) NSPoint {
+    return objFromId(self).msgSend(NSPoint, "convertPoint:fromView:", .{ ev.msgSend(NSPoint, "locationInWindow", .{}), @as(c.id, null) });
+}
+
+fn pointerPoint(self: c.id) NSPoint {
+    const win = objFromId(self).msgSend(c.id, "window", .{}) orelse return .{ .x = 0, .y = 0 };
+    return objFromId(self).msgSend(NSPoint, "convertPoint:fromView:", .{ objFromId(win).msgSend(NSPoint, "mouseLocationOutsideOfEventStream", .{}), @as(c.id, null) });
 }
 
 fn keyFromEvent(ev: objc.Object) struct { key: u32, ch: u32, has_text: bool, utf8: [*:0]const u8 } {
@@ -493,14 +507,15 @@ fn impKeyDown(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     const k = keyFromEvent(ev);
     const zp = ivarPtr(self) orelse return;
     if (zpugl_ignores_repeat(zp) and ev.msgSend(bool, "isARepeat", .{})) return;
-    zpugl_on_key(zp, true, time, 0, 0, keycode, k.key, modsFromFlags(flags));
+    const p = eventPoint(self, ev);
+    zpugl_on_key(zp, true, time, p.x, p.y, keycode, k.key, modsFromFlags(flags));
     const ctx_id = c.object_getIvar(self, c.object_getInstanceVariable(self, "textInputContext", null));
     if (ctx_id != null) {
         _ = (objc.Object{ .value = ctx_id }).msgSend(bool, "handleEvent:", .{ev});
         return;
     }
     const command = flags & NSEventModifierFlagCommand != 0 or (flags & NSEventModifierFlagControl != 0 and flags & NSEventModifierFlagOption == 0);
-    if (k.has_text and !command) zpugl_on_text(zp, time, 0, 0, keycode, k.ch, k.utf8, modsFromFlags(flags));
+    if (k.has_text and !command) zpugl_on_text(zp, time, p.x, p.y, keycode, k.ch, k.utf8, modsFromFlags(flags));
 }
 
 fn impKeyUp(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
@@ -509,7 +524,8 @@ fn impKeyUp(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     const flags = ev.msgSend(NSUInteger, "modifierFlags", .{});
     const keycode = ev.msgSend(u16, "keyCode", .{});
     const k = keyFromEvent(ev);
-    if (ivarPtr(self)) |zp| zpugl_on_key(zp, false, time, 0, 0, keycode, k.key, modsFromFlags(flags));
+    const p = eventPoint(self, ev);
+    if (ivarPtr(self)) |zp| zpugl_on_key(zp, false, time, p.x, p.y, keycode, k.key, modsFromFlags(flags));
 }
 
 fn impFlagsChanged(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
@@ -530,7 +546,8 @@ fn impFlagsChanged(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     };
     const press = flags & mask != 0;
     const zp = ivarPtr(self) orelse return;
-    zpugl_on_key(zp, press, ev.msgSend(NSTimeInterval, "timestamp", .{}), 0, 0, keycode, key, modsFromFlags(flags));
+    const p = eventPoint(self, ev);
+    zpugl_on_key(zp, press, ev.msgSend(NSTimeInterval, "timestamp", .{}), p.x, p.y, keycode, key, modsFromFlags(flags));
 }
 
 fn impAcceptsFirstMouse(_: c.id, _: c.SEL, _: c.id) callconv(.c) bool {
@@ -539,9 +556,7 @@ fn impAcceptsFirstMouse(_: c.id, _: c.SEL, _: c.id) callconv(.c) bool {
 
 fn crossImpl(self: c.id, event: c.id, entered: bool) void {
     const ev = objFromId(event);
-    const win_pt = ev.msgSend(NSPoint, "locationInWindow", .{});
-    const obj = objFromId(self);
-    const p = obj.msgSend(NSPoint, "convertPoint:fromView:", .{ win_pt, @as(c.id, null) });
+    const p = eventPoint(self, ev);
     const time = ev.msgSend(NSTimeInterval, "timestamp", .{});
     const flags = ev.msgSend(NSUInteger, "modifierFlags", .{});
     if (ivarPtr(self)) |zp| zpugl_on_pointer_cross(zp, entered, time, p.x, p.y, modsFromFlags(flags), 0);
@@ -554,14 +569,28 @@ fn impMouseExited(self: c.id, _: c.SEL, ev: c.id) callconv(.c) void {
     crossImpl(self, ev, false);
 }
 
+fn inKeyWindow(view: c.id) bool {
+    const win = objFromId(view).msgSend(c.id, "window", .{}) orelse return false;
+    return objFromId(win).msgSend(bool, "isKeyWindow", .{});
+}
+
+/// Sends focus_in or focus_out when the focus of the view changed.
+fn setFocused(view: c.id, focused: bool) void {
+    const zp = ivarPtr(view) orelse return;
+    const last = wordIvar(view, "focused");
+    if (last.* == @intFromBool(focused)) return;
+    last.* = @intFromBool(focused);
+    zpugl_on_focus(zp, focused, 0);
+}
+
 fn impBecomeFirstResponder(self: c.id, _: c.SEL) callconv(.c) bool {
     const r = objFromId(self).msgSendSuper(nsView(), bool, "becomeFirstResponder", .{});
-    if (!focus_switch) if (ivarPtr(self)) |zp| zpugl_on_focus(zp, true, 0);
+    if (!focus_switch) setFocused(self, inKeyWindow(self));
     return r;
 }
 fn impResignFirstResponder(self: c.id, _: c.SEL) callconv(.c) bool {
     const r = objFromId(self).msgSendSuper(nsView(), bool, "resignFirstResponder", .{});
-    if (!focus_switch) if (ivarPtr(self)) |zp| zpugl_on_focus(zp, false, 0);
+    if (!focus_switch) setFocused(self, false);
     return r;
 }
 
@@ -601,12 +630,12 @@ fn impProxyKeyUp(self: c.id, _: c.SEL, ev: c.id) callconv(.c) void {
 }
 fn impProxyBecomeFirstResponder(self: c.id, _: c.SEL) callconv(.c) bool {
     const r = objFromId(self).msgSendSuper(nsClass("NSTextView"), bool, "becomeFirstResponder", .{});
-    if (!focus_switch) if (proxyView(self)) |v| if (ivarPtr(v.value)) |zp| zpugl_on_focus(zp, true, 0);
+    if (!focus_switch) if (proxyView(self)) |v| setFocused(v.value, inKeyWindow(self));
     return r;
 }
 fn impProxyResignFirstResponder(self: c.id, _: c.SEL) callconv(.c) bool {
     const r = objFromId(self).msgSendSuper(nsClass("NSTextView"), bool, "resignFirstResponder", .{});
-    if (!focus_switch) if (proxyView(self)) |v| if (ivarPtr(v.value)) |zp| zpugl_on_focus(zp, false, 0);
+    if (!focus_switch) if (proxyView(self)) |v| setFocused(v.value, false);
     return r;
 }
 fn impProxyInputContext(self: c.id, _: c.SEL) callconv(.c) c.id {
@@ -851,15 +880,17 @@ fn impInsertText(self: c.id, _: c.SEL, string: c.id, _: NSRange) callconv(.c) vo
     const ch0 = ns_str.msgSend(u16, "characterAtIndex:", .{@as(NSUInteger, 0)});
     impUnmarkText(self, undefined);
     if (ivarPtr(self)) |p| {
-        zpugl_on_text(p, time, 0, 0, keycode, ch0, utf8, modsFromFlags(flags));
+        const at = pointerPoint(self);
+        zpugl_on_text(p, time, at.x, at.y, keycode, ch0, utf8, modsFromFlags(flags));
     }
 }
 
 fn editKey(self: c.id, key: u32, keycode: u32) void {
     const p = ivarPtr(self) orelse return;
     const cmd: u32 = 1 << 3;
-    zpugl_on_key(p, true, 0, 0, 0, keycode, key, cmd);
-    zpugl_on_key(p, false, 0, 0, 0, keycode, key, cmd);
+    const at = pointerPoint(self);
+    zpugl_on_key(p, true, 0, at.x, at.y, keycode, key, cmd);
+    zpugl_on_key(p, false, 0, at.x, at.y, keycode, key, cmd);
 }
 fn impCut(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
     editKey(self, 'x', 7);
@@ -915,6 +946,7 @@ fn ensureViewClass() objc.Class {
     _ = cls.addIvar("textInputRectH");
     _ = cls.addIvar("fullscreenChange");
     _ = cls.addIvar("pendingStyle");
+    _ = cls.addIvar("focused");
     std.debug.assert(cls.addMethod("acceptsFirstResponder", impAcceptsFirstResponder));
     std.debug.assert(cls.addMethod("isFlipped", impIsFlipped));
     std.debug.assert(cls.addMethod("windowShouldClose:", impWindowShouldClose));
@@ -934,6 +966,7 @@ fn ensureViewClass() objc.Class {
     std.debug.assert(cls.addMethod("viewWillStartLiveResize", impViewWillStartLiveResize));
     std.debug.assert(cls.addMethod("viewDidEndLiveResize", impViewDidEndLiveResize));
     std.debug.assert(cls.addMethod("zpuglOcclusionChanged:", impOcclusionChanged));
+    std.debug.assert(cls.addMethod("zpuglKeyWindowChanged:", impKeyWindowChanged));
     std.debug.assert(cls.addMethod("drawRect:", impDrawRect));
     std.debug.assert(cls.addMethod("setFrameSize:", impSetFrameSize));
     std.debug.assert(cls.addMethod("setFrameOrigin:", impSetFrameOrigin));
@@ -1196,7 +1229,8 @@ export fn zpugl_mac_realized(native: usize, view_ptr: *anyopaque) void {
     defer pool.deinit();
     const view = objFromId(@ptrFromInt(native));
     setIvarPtr(view.value, view_ptr);
-    nsClass("NSNotificationCenter").msgSend(objc.Object, "defaultCenter", .{}).msgSend(void, "addObserver:selector:name:object:", .{ view, objc.sel("zpuglOcclusionChanged:"), occlusionName(), @as(c.id, null) });
+    const center = nsClass("NSNotificationCenter").msgSend(objc.Object, "defaultCenter", .{});
+    for (window_notes) |n| center.msgSend(void, "addObserver:selector:name:object:", .{ view, objc.sel(n[1]), nsClass("NSString").msgSend(objc.Object, "stringWithUTF8String:", .{n[0]}), @as(c.id, null) });
     sendConfigure(view.value, false);
 }
 
@@ -1368,6 +1402,7 @@ export fn zpugl_mac_grab_focus(native: usize) bool {
     defer pool.deinit();
     if (objFromId(@ptrFromInt(native)).msgSend(bool, "isHiddenOrHasHiddenAncestor", .{})) return false;
     focusView(@ptrFromInt(native));
+    if (viewWindow(native)) |win| win.msgSend(void, "makeKeyWindow", .{});
     return true;
 }
 export fn zpugl_mac_has_focus(native: usize) bool {
@@ -1376,7 +1411,7 @@ export fn zpugl_mac_has_focus(native: usize) bool {
     const view: c.id = @ptrFromInt(native);
     if (viewWindow(native)) |win| {
         const fr = win.msgSend(c.id, "firstResponder", .{});
-        return fr == view or (fr != null and fr == textProxy(view));
+        return (fr == view or (fr != null and fr == textProxy(view))) and win.msgSend(bool, "isKeyWindow", .{});
     }
     return false;
 }
