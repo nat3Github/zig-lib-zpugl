@@ -141,10 +141,10 @@ export fn zpugl_on_timer(view_ptr: *anyopaque, timer_id: usize) void {
     _ = common.dispatchEvent(view, &ev);
 }
 
-export fn zpugl_on_data_offer(view_ptr: *anyopaque, time: f64, clipboard: u32) void {
+export fn zpugl_on_data_offer(view_ptr: *anyopaque, time: f64, x: f64, y: f64, clipboard: u32) void {
     const view: *root.View = @ptrCast(@alignCast(view_ptr));
     const cb: root.Clipboard = if (clipboard == 1) .drag else .general;
-    const ev = root.Event{ .data_offer = .{ .time = time, .x = 0, .y = 0, .clipboard = cb } };
+    const ev = root.Event{ .data_offer = .{ .time = time, .x = x, .y = y, .clipboard = cb } };
     _ = common.dispatchEvent(view, &ev);
 }
 
@@ -232,7 +232,8 @@ pub extern fn zpugl_mac_paste(zig_view: *anyopaque) u32;
 pub extern fn zpugl_mac_obscure_region(native: usize, x: f64, y: f64, w: f64, h: f64) void;
 pub extern fn zpugl_mac_set_transient_parent(child_native: usize, parent_native: usize) u32;
 pub extern fn zpugl_mac_register_drop_type(native: usize, mime: [*:0]const u8) u32;
-pub extern fn zpugl_mac_accept_offer(native: usize, type_index: u32, action: u32) u32;
+pub extern fn zpugl_mac_accept_offer(native: usize, clipboard: u32, type_index: u32, action: u32) u32;
+pub extern fn zpugl_mac_reject_drag(native: usize) u32;
 
 // GL-specific
 pub extern fn zpugl_mac_gl_create(native: usize, major: i32, minor: i32, profile: i32, double_buf: bool, swap_interval: i32) usize;
@@ -442,23 +443,25 @@ pub fn getClipboardType(view: *root.View, clipboard: root.Clipboard, type_index:
     return std.mem.span(c);
 }
 pub fn acceptOffer(view: *root.View, offer: *const root.DataOfferEvent, type_index: u32, action: root.DataAction, rx: i32, ry: i32, rw: u32, rh: u32) root.Status {
-    _ = offer;
     _ = rx;
     _ = ry;
     _ = rw;
     _ = rh;
     const native = @intFromPtr(view.handle orelse return .bad_call);
-    const r = zpugl_mac_accept_offer(native, type_index, @backingInt(action));
-    return if (r == 0) .success else .failure;
+    return switch (zpugl_mac_accept_offer(native, @intFromBool(offer.clipboard == .drag), type_index, @backingInt(action))) {
+        0 => .success,
+        2 => .bad_parameter,
+        else => .failure,
+    };
 }
 pub fn rejectOffer(view: *root.View, offer: *const root.DataOfferEvent, rx: i32, ry: i32, rw: u32, rh: u32) root.Status {
-    _ = view;
-    _ = offer;
     _ = rx;
     _ = ry;
     _ = rw;
     _ = rh;
-    return .unsupported;
+    const native = @intFromPtr(view.handle orelse return .bad_call);
+    if (offer.clipboard == .drag and zpugl_mac_reject_drag(native) != 0) return .failure;
+    return .success;
 }
 pub fn setClipboard(view: *root.View, clipboard: root.Clipboard, mime_type: []const u8, data: []const u8) root.Status {
     if (clipboard != .general) return .unsupported;

@@ -65,7 +65,7 @@ extern fn zpugl_on_text(view_ptr: *anyopaque, time: f64, x: f64, y: f64, keycode
 extern fn zpugl_on_focus(view_ptr: *anyopaque, gained: bool, mode: u32) void;
 extern fn zpugl_on_pointer_cross(view_ptr: *anyopaque, entered: bool, time: f64, x: f64, y: f64, mods: u32, mode: u32) void;
 extern fn zpugl_on_timer(view_ptr: *anyopaque, id: usize) void;
-extern fn zpugl_on_data_offer(view_ptr: *anyopaque, time: f64, clipboard: u32) void;
+extern fn zpugl_on_data_offer(view_ptr: *anyopaque, time: f64, x: f64, y: f64, clipboard: u32) void;
 extern fn zpugl_on_data(view_ptr: *anyopaque, time: f64, x: f64, y: f64, clipboard: u32, type_index: u32) void;
 extern fn zpugl_on_client(view_ptr: *anyopaque, data1: usize, data2: usize) void;
 extern fn zpugl_on_loop_enter(view_ptr: *anyopaque) void;
@@ -753,20 +753,29 @@ inline fn getIvarSmall(self: c.id, name: [*:0]const u8) usize {
     return @intFromPtr(c.object_getIvar(self, iv)) >> 3;
 }
 
-fn impDraggingEntered(self: c.id, _: c.SEL, sender: c.id) callconv(.c) c_ulong {
-    setIvar(self, "dragSource", sender);
-    setIvarSmall(self, "dragOp", NSDragOperationNone);
-    setIvarSmall(self, "acceptedDragTypeIndex", 0);
-    if (ivarPtr(self)) |p| zpugl_on_data_offer(p, zpugl_mac_get_time(), 1);
-    const iv = dropIvarsGet(self);
-    return iv.drag_op;
+fn dragPoint(self: c.id, sender: c.id) NSPoint {
+    return objFromId(self).msgSend(NSPoint, "convertPoint:fromView:", .{ objFromId(sender).msgSend(NSPoint, "draggingLocation", .{}), @as(c.id, null) });
 }
 
-fn impDraggingUpdated(self: c.id, _: c.SEL, sender: c.id) callconv(.c) c_ulong {
+fn endDrag(self: c.id) void {
+    setIvar(self, "dragSource", null);
+    setIvarSmall(self, "dragOp", NSDragOperationNone);
+    setIvarSmall(self, "acceptedDragTypeIndex", 0);
+}
+
+fn impDraggingMoved(self: c.id, _: c.SEL, sender: c.id) callconv(.c) c_ulong {
+    const view = objFromId(self).retain();
+    defer view.release();
+    endDrag(self);
     setIvar(self, "dragSource", sender);
-    if (ivarPtr(self)) |p| zpugl_on_data_offer(p, zpugl_mac_get_time(), 1);
-    const iv = dropIvarsGet(self);
-    return iv.drag_op;
+    if (zpugl_mac_get_num_clipboard_types(@intFromPtr(self), 1) == 0) return NSDragOperationNone;
+    const at = dragPoint(self, sender);
+    if (ivarPtr(self)) |p| zpugl_on_data_offer(p, zpugl_mac_get_time(), at.x, at.y, 1);
+    return dropIvarsGet(self).drag_op;
+}
+
+fn impDraggingExited(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
+    endDrag(self);
 }
 
 fn impPrepareForDragOperation(_: c.id, _: c.SEL, _: c.id) callconv(.c) bool {
@@ -774,20 +783,14 @@ fn impPrepareForDragOperation(_: c.id, _: c.SEL, _: c.id) callconv(.c) bool {
 }
 
 fn impPerformDragOperation(self: c.id, _: c.SEL, sender: c.id) callconv(.c) bool {
-    const iv = dropIvarsGet(self);
-    if (iv.accepted_idx == 0) return false;
-    const sender_obj: objc.Object = .{ .value = sender };
-    const wloc = sender_obj.msgSend(NSPoint, "draggingLocation", .{});
-    if (ivarPtr(self)) |p| {
-        zpugl_on_data(p, zpugl_mac_get_time(), wloc.x, wloc.y, 1, @intCast(iv.accepted_idx - 1));
-    }
+    const view = objFromId(self).retain();
+    defer view.release();
+    defer endDrag(self);
+    const accepted = dropIvarsGet(self).accepted_idx;
+    if (accepted == 0) return false;
+    const at = dragPoint(self, sender);
+    if (ivarPtr(self)) |p| zpugl_on_data(p, zpugl_mac_get_time(), at.x, at.y, 1, @intCast(accepted - 1));
     return true;
-}
-
-fn impConcludeDragOperation(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
-    setIvar(self, "dragSource", null);
-    setIvarSmall(self, "dragOp", NSDragOperationPrivate);
-    setIvarSmall(self, "acceptedDragTypeIndex", 0);
 }
 
 // --- NSTextInputClient ---
@@ -1019,11 +1022,11 @@ fn ensureViewClass() objc.Class {
     std.debug.assert(cls.addMethod("becomeFirstResponder", impBecomeFirstResponder));
     std.debug.assert(cls.addMethod("resignFirstResponder", impResignFirstResponder));
     // NSDraggingDestination
-    std.debug.assert(cls.addMethod("draggingEntered:", impDraggingEntered));
-    std.debug.assert(cls.addMethod("draggingUpdated:", impDraggingUpdated));
+    std.debug.assert(cls.addMethod("draggingEntered:", impDraggingMoved));
+    std.debug.assert(cls.addMethod("draggingUpdated:", impDraggingMoved));
+    std.debug.assert(cls.addMethod("draggingExited:", impDraggingExited));
     std.debug.assert(cls.addMethod("prepareForDragOperation:", impPrepareForDragOperation));
     std.debug.assert(cls.addMethod("performDragOperation:", impPerformDragOperation));
-    std.debug.assert(cls.addMethod("concludeDragOperation:", impConcludeDragOperation));
     // NSTextInputClient
     std.debug.assert(cls.addMethod("hasMarkedText", impHasMarkedText));
     std.debug.assert(cls.addMethod("markedRange", impMarkedRange));
@@ -1273,6 +1276,11 @@ export fn zpugl_mac_destroy_view(native: usize) void {
     removeClientSource(view.value);
     nsClass("NSNotificationCenter").msgSend(objc.Object, "defaultCenter", .{}).msgSend(void, "removeObserver:", .{view});
     zpugl_mac_stop_text_input(native);
+    endDrag(view.value);
+    if (dropIvarsGet(view.value).drop_types) |types| {
+        setIvar(view.value, "dropTypes", null);
+        objFromId(types).release();
+    }
     const win_id = view.msgSend(c.id, "window", .{});
     var owned_window: ?objc.Object = null;
     if (win_id) |w| {
@@ -1797,63 +1805,67 @@ fn mimeToUti(mime: []const u8) ?[]const u8 {
 
 var clip_type_buf: [128]u8 = undefined;
 
-fn dragPasteboard(native: usize) ?objc.Object {
+fn pasteboardOf(native: usize, clipboard: u32) ?objc.Object {
+    if (clipboard != 1) return nsClass("NSPasteboard").msgSend(objc.Object, "generalPasteboard", .{});
     if (native == 0) return null;
-    const view: objc.Object = .{ .value = @ptrFromInt(native) };
-    const ds_id = c.object_getIvar(view.value, c.object_getInstanceVariable(view.value, "dragSource", null));
-    if (ds_id == null) return null;
-    const ds: objc.Object = .{ .value = ds_id };
-    const pb_id = ds.msgSend(c.id, "draggingPasteboard", .{});
-    if (pb_id == null) return null;
-    return .{ .value = pb_id };
+    const source = dropIvarsGet(@ptrFromInt(native)).drag_source orelse return null;
+    return objFromId(objFromId(source).msgSend(c.id, "draggingPasteboard", .{}) orelse return null);
+}
+
+/// The UTIs a clipboard offers, for a drag only the registered ones and one per MIME type.
+fn offeredTypes(native: usize, clipboard: u32) ?objc.Object {
+    const pb = pasteboardOf(native, clipboard) orelse return null;
+    const types = objFromId(pb.msgSend(c.id, "types", .{}) orelse return null);
+    if (clipboard != 1) return types;
+    const registered = objFromId(dropIvarsGet(@ptrFromInt(native)).drop_types orelse return null);
+    const offered = nsClass("NSMutableArray").msgSend(objc.Object, "array", .{});
+    for (0..types.msgSend(NSUInteger, "count", .{})) |i| {
+        const uti = types.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, i)});
+        if (!registered.msgSend(bool, "containsObject:", .{uti})) continue;
+        for (0..offered.msgSend(NSUInteger, "count", .{})) |j| {
+            if (std.mem.eql(u8, mimeOf(offered.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, j)})), mimeOf(uti))) break;
+        } else offered.msgSend(void, "addObject:", .{uti});
+    }
+    return offered;
+}
+
+fn offeredType(native: usize, clipboard: u32, index: u32) ?objc.Object {
+    const types = offeredTypes(native, clipboard) orelse return null;
+    if (index >= types.msgSend(NSUInteger, "count", .{})) return null;
+    return types.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, index)});
+}
+
+fn mimeOf(uti: objc.Object) []const u8 {
+    return utiToMime(std.mem.span(uti.msgSend([*:0]const u8, "UTF8String", .{})));
+}
+
+/// Every file of a drag as a URL with its path, one per line. Finder drags file reference URLs.
+fn appendFileUrls(pb: objc.Object, uti: objc.Object) !void {
+    const items = pb.msgSend(objc.Object, "pasteboardItems", .{});
+    for (0..items.msgSend(NSUInteger, "count", .{})) |i| {
+        const item = items.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, i)});
+        const text = item.msgSend(c.id, "stringForType:", .{uti}) orelse continue;
+        const url = objFromId(nsClass("NSURL").msgSend(c.id, "URLWithString:", .{text}) orelse continue);
+        const path_url = objFromId(url.msgSend(c.id, "filePathURL", .{}) orelse continue);
+        const line = path_url.msgSend(objc.Object, "absoluteString", .{}).msgSend([*:0]const u8, "UTF8String", .{});
+        try clip_buf.appendSlice(std.heap.c_allocator, std.mem.span(line));
+        try clip_buf.append(std.heap.c_allocator, '\n');
+    }
 }
 
 export fn zpugl_mac_get_clipboard(native: usize, clipboard: u32, out_data: *[*]const u8, out_len: *usize, type_index: u32) u32 {
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
-    const pb = if (clipboard == 1)
-        dragPasteboard(native) orelse {
-            out_data.* = "";
-            out_len.* = 0;
-            return 1;
-        }
-    else
-        nsClass("NSPasteboard").msgSend(objc.Object, "generalPasteboard", .{});
-    const types = pb.msgSend(objc.Object, "types", .{});
-    if (types.value == null) {
-        out_data.* = "";
-        out_len.* = 0;
-        return 1;
-    }
-    const count = types.msgSend(NSUInteger, "count", .{});
-    if (type_index >= count) {
-        out_data.* = "";
-        out_len.* = 0;
-        return 1;
-    }
-    const uti = types.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, type_index)});
-    // dropped URI list path also handled here; for simplicity just read data/string
-    const data = pb.msgSend(objc.Object, "dataForType:", .{uti});
-    if (data.value != null) {
-        const len = data.msgSend(NSUInteger, "length", .{});
-        const bytes = data.msgSend([*]const u8, "bytes", .{});
-        clip_buf.clearRetainingCapacity();
-        clip_buf.appendSlice(std.heap.c_allocator, bytes[0..len]) catch return 1;
-        out_data.* = clip_buf.items.ptr;
-        out_len.* = clip_buf.items.len;
-        return 0;
-    }
-    const s_id = pb.msgSend(c.id, "stringForType:", .{uti});
-    if (s_id == null) {
-        out_data.* = "";
-        out_len.* = 0;
-        return 1;
-    }
-    const s: objc.Object = .{ .value = s_id };
-    const utf8 = s.msgSend([*:0]const u8, "UTF8String", .{});
-    const slice = std.mem.span(utf8);
+    const pb = pasteboardOf(native, clipboard) orelse return 1;
+    const uti = offeredType(native, clipboard, type_index) orelse return 1;
     clip_buf.clearRetainingCapacity();
-    clip_buf.appendSlice(std.heap.c_allocator, slice) catch return 1;
+    if (std.mem.eql(u8, std.mem.span(uti.msgSend([*:0]const u8, "UTF8String", .{})), "public.file-url")) {
+        appendFileUrls(pb, uti) catch return 1;
+    } else {
+        const data = objFromId(pb.msgSend(c.id, "dataForType:", .{uti}) orelse return 1);
+        const len = data.msgSend(NSUInteger, "length", .{});
+        if (len > 0) clip_buf.appendSlice(std.heap.c_allocator, data.msgSend([*]const u8, "bytes", .{})[0..len]) catch return 1;
+    }
     out_data.* = clip_buf.items.ptr;
     out_len.* = clip_buf.items.len;
     return 0;
@@ -1862,31 +1874,14 @@ export fn zpugl_mac_get_clipboard(native: usize, clipboard: u32, out_data: *[*]c
 export fn zpugl_mac_get_num_clipboard_types(native: usize, clipboard: u32) u32 {
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
-    const pb = if (clipboard == 1)
-        dragPasteboard(native) orelse return 0
-    else
-        nsClass("NSPasteboard").msgSend(objc.Object, "generalPasteboard", .{});
-    const types = pb.msgSend(objc.Object, "types", .{});
-    if (types.value == null) return 0;
-    const count = types.msgSend(NSUInteger, "count", .{});
-    return @intCast(count);
+    const types = offeredTypes(native, clipboard) orelse return 0;
+    return @intCast(types.msgSend(NSUInteger, "count", .{}));
 }
 
 export fn zpugl_mac_get_clipboard_type(native: usize, clipboard: u32, idx: u32) ?[*:0]const u8 {
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
-    const pb = if (clipboard == 1)
-        dragPasteboard(native) orelse return null
-    else
-        nsClass("NSPasteboard").msgSend(objc.Object, "generalPasteboard", .{});
-    const types = pb.msgSend(objc.Object, "types", .{});
-    if (types.value == null) return null;
-    const count = types.msgSend(NSUInteger, "count", .{});
-    if (idx >= count) return null;
-    const uti = types.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, idx)});
-    const utf8 = uti.msgSend([*:0]const u8, "UTF8String", .{});
-    const uti_slice = std.mem.span(utf8);
-    const mime = utiToMime(uti_slice);
+    const mime = mimeOf(offeredType(native, clipboard, idx) orelse return null);
     const n = @min(mime.len, clip_type_buf.len - 1);
     @memcpy(clip_type_buf[0..n], mime[0..n]);
     clip_type_buf[n] = 0;
@@ -1932,27 +1927,31 @@ export fn zpugl_mac_register_drop_type(native: usize, mime: [*:0]const u8) u32 {
     return 0;
 }
 
-export fn zpugl_mac_accept_offer(native: usize, type_index: u32, action: u32) u32 {
+export fn zpugl_mac_accept_offer(native: usize, clipboard: u32, type_index: u32, action: u32) u32 {
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
-    if (native == 0) return 1;
-    const view: objc.Object = .{ .value = @ptrFromInt(native) };
-    const pb = nsClass("NSPasteboard").msgSend(objc.Object, "generalPasteboard", .{});
-    const types = pb.msgSend(objc.Object, "types", .{});
-    if (types.value == null) return 1;
-    const count = types.msgSend(NSUInteger, "count", .{});
-    if (type_index >= count) return 1;
-    const op: NSUInteger = switch (action) {
+    const view: c.id = @ptrFromInt(native);
+    if (pasteboardOf(native, clipboard) == null) return 1;
+    if (offeredType(native, clipboard, type_index) == null) return 2;
+    if (clipboard != 1) {
+        if (ivarPtr(view)) |p| zpugl_on_data(p, zpugl_mac_get_time(), 0, 0, 0, type_index);
+        return 0;
+    }
+    setIvarSmall(view, "dragOp", switch (action) {
         0 => NSDragOperationCopy,
         1 => NSDragOperationLink,
         2 => NSDragOperationMove,
         else => NSDragOperationPrivate,
-    };
-    setIvarSmall(view.value, "dragOp", op);
-    setIvarSmall(view.value, "acceptedDragTypeIndex", @as(usize, type_index) + 1);
-    if (dropIvarsGet(view.value).drag_source == null) {
-        if (ivarPtr(view.value)) |p| zpugl_on_data(p, zpugl_mac_get_time(), 0, 0, 0, type_index);
-    }
+    });
+    setIvarSmall(view, "acceptedDragTypeIndex", @as(usize, type_index) + 1);
+    return 0;
+}
+
+export fn zpugl_mac_reject_drag(native: usize) u32 {
+    const view: c.id = @ptrFromInt(native);
+    if (dropIvarsGet(view).drag_source == null) return 1;
+    setIvarSmall(view, "dragOp", NSDragOperationNone);
+    setIvarSmall(view, "acceptedDragTypeIndex", 0);
     return 0;
 }
 
@@ -1982,7 +1981,7 @@ export fn zpugl_mac_prefers_dark(native: usize) bool {
 }
 
 export fn zpugl_mac_paste(zig_view: *anyopaque) u32 {
-    zpugl_on_data_offer(zig_view, zpugl_mac_get_time(), 0);
+    zpugl_on_data_offer(zig_view, zpugl_mac_get_time(), 0, 0, 0);
     return 0;
 }
 
