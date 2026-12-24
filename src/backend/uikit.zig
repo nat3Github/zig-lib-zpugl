@@ -20,6 +20,8 @@ extern "c" fn objc_autoreleasePoolPush() ?*anyopaque;
 extern "c" fn objc_autoreleasePoolPop(pool: ?*anyopaque) void;
 extern "c" const UIKeyboardWillChangeFrameNotification: c.id;
 extern "c" const UIKeyboardFrameEndUserInfoKey: c.id;
+extern "c" const UIWindowDidBecomeKeyNotification: c.id;
+extern "c" const UIWindowDidResignKeyNotification: c.id;
 
 const kCFRunLoopRunHandledSource: i32 = 4;
 
@@ -270,11 +272,21 @@ fn setWorldVisible(visible: bool) void {
         if (v.msgSend(bool, "isHidden", .{})) continue;
         view.visible = visible;
         common.dispatchOccluded(view, !visible);
-        if (visible) {
-            dispatch(view, .{ .focus_in = .{ .mode = .normal } });
-            dispatch(view, .{ .expose = .{ .x = 0, .y = 0, .width = 0, .height = 0 } });
-        } else dispatch(view, .{ .focus_out = .{ .mode = .normal } });
+        syncFocus(view);
+        if (visible) dispatch(view, .{ .expose = .{ .x = 0, .y = 0, .width = 0, .height = 0 } });
     }
+}
+
+fn syncFocus(view: *root.View) void {
+    const v = uiView(view) orelse return;
+    const focus = hasFocus(view);
+    if (focus == (getIvar(v.value, "focused") != null)) return;
+    setIvar(v.value, "focused", if (focus) v.value else null);
+    dispatch(view, if (focus) .{ .focus_in = .{ .mode = .normal } } else .{ .focus_out = .{ .mode = .normal } });
+}
+
+fn impKeyWindow(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
+    if (zigView(self)) |view| syncFocus(view);
 }
 
 fn impDidFinishLaunching(_: c.id, _: c.SEL, _: c.id, _: c.id) callconv(.c) bool {
@@ -317,11 +329,13 @@ fn registerClasses() void {
     const v = subclass(0, "UIView", "ZpuglUIView");
     _ = v.addIvar("zigView");
     _ = v.addIvar("ownedWindow");
+    _ = v.addIvar("focused");
     const meta: objc.Class = .{ .value = c.object_getClass(@ptrCast(@alignCast(v.value))) };
     std.debug.assert(meta.addMethod("layerClass", impLayerClass));
     std.debug.assert(v.addMethod("layoutSubviews", impLayoutSubviews));
     std.debug.assert(v.addMethod("safeAreaInsetsDidChange", impSetNeedsLayout));
     std.debug.assert(v.addMethod("zpuglKeyboard:", impKeyboard));
+    std.debug.assert(v.addMethod("zpuglKeyWindow:", impKeyWindow));
     std.debug.assert(v.addMethod("canBecomeFirstResponder", impYes));
     std.debug.assert(v.addMethod("resignFirstResponder", impResignFirstResponder));
     std.debug.assert(v.addMethod("hasText", impYes));
@@ -384,6 +398,8 @@ pub fn createView(view: *root.View) root.Status {
     setZigView(uiview.value, view);
     uiview.msgSend(void, "setMultipleTouchEnabled:", .{true});
     notificationCenter().msgSend(void, "addObserver:selector:name:object:", .{ uiview, objc.sel("zpuglKeyboard:"), UIKeyboardWillChangeFrameNotification, @as(c.id, null) });
+    for ([_]c.id{ UIWindowDidBecomeKeyNotification, UIWindowDidResignKeyNotification }) |name|
+        notificationCenter().msgSend(void, "addObserver:selector:name:object:", .{ uiview, objc.sel("zpuglKeyWindow:"), name, @as(c.id, null) });
 
     if (view.parent != 0) {
         obj(@ptrFromInt(view.parent)).msgSend(void, "addSubview:", .{uiview});
@@ -447,6 +463,7 @@ pub fn showView(view: *root.View, _: root.ShowCommand) root.Status {
     view.visible = true;
     common.dispatchStyle(view, true, false);
     common.dispatchOccluded(view, !world_visible);
+    syncFocus(view);
     return .success;
 }
 
@@ -458,6 +475,7 @@ pub fn hideView(view: *root.View) root.Status {
     view.visible = false;
     common.dispatchStyle(view, false, false);
     common.dispatchOccluded(view, true);
+    syncFocus(view);
     return .success;
 }
 
@@ -529,7 +547,7 @@ pub fn hasFocus(view: *root.View) bool {
     defer objc_autoreleasePoolPop(pool);
     const v = uiView(view) orelse return false;
     const window = v.msgSend(c.id, "window", .{});
-    return world_visible and window != null and obj(window).msgSend(bool, "isKeyWindow", .{});
+    return world_visible and window != null and !v.msgSend(bool, "isHidden", .{}) and obj(window).msgSend(bool, "isKeyWindow", .{});
 }
 
 pub fn startTextInput(view: *root.View, _: root.TextInputRect) root.Status {
