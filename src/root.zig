@@ -784,11 +784,9 @@ pub const View = struct {
     }
 
     pub fn setSizeHint(self: *View, hint: SizeHint, width: u32, height: u32) Status {
+        if (width == 0 or height == 0 or width > std.math.maxInt(i16) or height > std.math.maxInt(i16)) return .bad_parameter;
         if (hint == .current_size) return if (self.handle == null) .failure else backend.setViewSize(self, width, height);
-        self.size_hints[@backingInt(hint)] = .{
-            .width = @intCast(@min(width, std.math.maxInt(u16))),
-            .height = @intCast(@min(height, std.math.maxInt(u16))),
-        };
+        self.size_hints[@backingInt(hint)] = .{ .width = @intCast(width), .height = @intCast(height) };
         if (self.handle != null) return backend.applySizeHints(self);
         return .success;
     }
@@ -804,11 +802,9 @@ pub const View = struct {
     }
 
     pub fn setPositionHint(self: *View, hint: PositionHint, x: i32, y: i32) Status {
+        if (x <= std.math.minInt(i16) or x > std.math.maxInt(i16) or y <= std.math.minInt(i16) or y > std.math.maxInt(i16)) return .bad_parameter;
         if (hint == .current_position) return if (self.handle == null) .failure else backend.setViewPosition(self, x, y);
-        self.pos_hints[@backingInt(hint)] = .{
-            .x = @intCast(std.math.clamp(x, std.math.minInt(i16), std.math.maxInt(i16))),
-            .y = @intCast(std.math.clamp(y, std.math.minInt(i16), std.math.maxInt(i16))),
-        };
+        self.pos_hints[@backingInt(hint)] = .{ .x = @intCast(x), .y = @intCast(y) };
         return .success;
     }
 
@@ -1181,16 +1177,16 @@ test "world and view accessors" {
     try std.testing.expectEqual(@as(u32, 0), tag);
 }
 
-test "position and size are clamped" {
+test "invalid hints are refused, setSize clamps" {
     const world = try World.init(std.testing.allocator, .program, .{});
     defer world.deinit();
     const view = try View.init(world, testEvent);
     defer view.deinit();
     try std.testing.expectEqual(Point{ .x = std.math.minInt(i16), .y = std.math.minInt(i16) }, view.getPositionHint(.default_position));
-    try std.testing.expectEqual(Status.success, view.setPositionHint(.default_position, 100000, -100000));
-    try std.testing.expectEqual(Point{ .x = std.math.maxInt(i16), .y = std.math.minInt(i16) }, view.getPositionHint(.default_position));
-    try std.testing.expectEqual(Status.success, view.setSizeHint(.min_size, 1 << 20, 7));
-    try std.testing.expectEqual(Area{ .width = std.math.maxInt(u16), .height = 7 }, view.getSizeHint(.min_size));
+    try std.testing.expectEqual(Status.bad_parameter, view.setPositionHint(.default_position, 100000, -100000));
+    try std.testing.expectEqual(Point{ .x = std.math.minInt(i16), .y = std.math.minInt(i16) }, view.getPositionHint(.default_position));
+    try std.testing.expectEqual(Status.bad_parameter, view.setSizeHint(.min_size, 1 << 20, 7));
+    try std.testing.expectEqual(Area{ .width = 0, .height = 0 }, view.getSizeHint(.min_size));
     _ = view.setSize(1 << 20, 1 << 17);
     try std.testing.expectEqual(Area{ .width = std.math.maxInt(u16), .height = std.math.maxInt(u16) }, view.getSizeHint(.default_size));
 }
@@ -1223,7 +1219,8 @@ test "unrealized views return bad_call" {
         view.rejectOffer(&offer, 0, 0, 0, 0),
     };
     for (results) |s| try std.testing.expectEqual(Status.bad_call, s);
-    _ = view.setSizeHint(.default_size, 0, 10);
+    try std.testing.expectEqual(Status.bad_parameter, view.setSizeHint(.default_size, 0, 10));
+    _ = view.setSize(0, 10);
     try std.testing.expectError(error.BadConfiguration, view.realize());
     try std.testing.expectEqual(Status.bad_configuration, view.show(.passive));
     try std.testing.expect(!view.hasFocus());
