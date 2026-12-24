@@ -249,6 +249,7 @@ const MK_CONTROL: WPARAM = 0x0008;
 // GWLP_USERDATA
 const GWLP_USERDATA: c_int = -21;
 const GWLP_HWNDPARENT: c_int = -8;
+const GCLP_WNDPROC: c_int = -24;
 
 // PIXELFORMATDESCRIPTOR flags
 pub const PFD_DRAW_TO_WINDOW: DWORD = 0x00000004;
@@ -285,6 +286,9 @@ const MONITOR_DEFAULTTONEAREST: DWORD = 2;
 extern "user32" fn IsWindowVisible(hWnd: HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetAncestor(hWnd: HWND, flags: UINT) callconv(.winapi) HWND;
 extern "user32" fn GetWindow(hWnd: HWND, cmd: UINT) callconv(.winapi) HWND;
+extern "user32" fn EnumThreadWindows(thread: DWORD, f: *const fn (HWND, LPARAM) callconv(.winapi) BOOL, lParam: LPARAM) callconv(.winapi) BOOL;
+extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) DWORD;
+extern "user32" fn GetClassLongPtrW(hwnd: HWND, index: c_int) callconv(.winapi) LONG_PTR;
 extern "user32" fn EnableWindow(hWnd: HWND, enable: BOOL) callconv(.winapi) BOOL;
 extern "user32" fn IsWindowEnabled(hWnd: HWND) callconv(.winapi) BOOL;
 const GW_OWNER: UINT = 4;
@@ -1340,6 +1344,13 @@ pub fn realized(view: *root.View) void {
     configure(view, rc.right - rc.left, rc.bottom - rc.top);
 }
 
+/// DestroyWindow destroys the owned windows too, a view outlives its transient parent.
+/// The class keeps wndProc when an OpenGL driver subclasses the window.
+fn releaseOwned(hwnd: HWND, owner: LPARAM) callconv(.winapi) BOOL {
+    if (@as(LPARAM, @bitCast(@intFromPtr(GetWindow(hwnd, GW_OWNER)))) == owner and GetClassLongPtrW(hwnd, GCLP_WNDPROC) == @as(LONG_PTR, @bitCast(@intFromPtr(&wndProc)))) _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+    return 1;
+}
+
 pub fn destroyView(view: *root.View) void {
     if (view.handle) |h| {
         // DestroyWindow sends WM_KILLFOCUS and more, the unrealize event is the last one of the view.
@@ -1362,6 +1373,7 @@ pub fn destroyView(view: *root.View) void {
                 if (impl.timers.items[i].view == view) _ = impl.timers.swapRemove(i);
             }
         }
+        _ = EnumThreadWindows(GetCurrentThreadId(), releaseOwned, @bitCast(@intFromPtr(h)));
         _ = DestroyWindow(h);
         view.handle = null;
     }

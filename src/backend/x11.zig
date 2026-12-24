@@ -548,6 +548,8 @@ pub const DragState = struct {
     buf: std.ArrayListUnmanaged(u8) = .empty,
 };
 
+const InputContext = struct { xic: XIC, text_input: bool = false };
+
 pub const WorldImpl = struct {
     display: *Display,
     wm_protocols: Atom,
@@ -587,7 +589,7 @@ pub const WorldImpl = struct {
     fd_watchers: std.ArrayListUnmanaged(FdWatcher) = .empty,
     screen: c_int = 0,
     xim: ?XIM = null,
-    xic_map: std.AutoHashMapUnmanaged(Window, XIC) = .{},
+    xic_map: std.AutoHashMapUnmanaged(Window, InputContext) = .{},
     held: std.StaticBitSet(256) = .empty,
     /// Keys whose press the input method took, their release stays away from the view too.
     composed: std.StaticBitSet(256) = .empty,
@@ -892,12 +894,14 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
         FocusIn => {
             if (xev.focus.detail == NotifyPointer) return;
             const mode: root.CrossingMode = @fromBackingInt(@intCast(@min(@as(u32, @intCast(@max(xev.focus.mode, 0))), 2)));
+            if (impl.xic_map.get(@intCast(win_id))) |ic| if (ic.text_input) XSetICFocus(ic.xic);
             _ = common.dispatchEvent(view, &root.Event{ .focus_in = .{ .mode = mode } });
         },
         FocusOut => {
             if (xev.focus.detail == NotifyPointer) return;
             impl.held = .empty;
             const mode: root.CrossingMode = @fromBackingInt(@intCast(@min(@as(u32, @intCast(@max(xev.focus.mode, 0))), 2)));
+            if (impl.xic_map.get(@intCast(win_id))) |ic| if (ic.text_input) XUnsetICFocus(ic.xic);
             _ = common.dispatchEvent(view, &root.Event{ .focus_out = .{ .mode = mode } });
         },
         KeyPress, KeyRelease => {
@@ -917,9 +921,9 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
             var plain_buf: [8]u8 = undefined;
             var plain_sym: KeySym = 0;
             _ = XLookupString(&plain, &plain_buf, plain_buf.len, &plain_sym, null);
-            if (xev.type == KeyRelease) {} else if (impl.xic_map.get(@intCast(win_id))) |xic| {
+            if (xev.type == KeyRelease) {} else if (impl.xic_map.get(@intCast(win_id))) |ic| {
                 var status: c_int = 0;
-                const nr = Xutf8LookupString(xic, &xev.key, &buf, buf.len, &sym, &status);
+                const nr = Xutf8LookupString(ic.xic, &xev.key, &buf, buf.len, &sym, &status);
                 if (nr > 0 and (status == XLookupChars or status == XLookupBoth)) n = @intCast(nr);
             } else {
                 var latin1: [8]u8 = undefined;
@@ -1540,7 +1544,7 @@ pub fn createView(view: *root.View) root.Status {
     if (impl.xim) |xim| {
         const xic = XCreateIC(xim, "inputStyle", XIMPreeditNothing | XIMStatusNothing, "clientWindow", win, "focusWindow", win, @as(?*anyopaque, null));
         if (xic) |ic| {
-            impl.xic_map.put(view.world.allocator, win, ic) catch {};
+            impl.xic_map.put(view.world.allocator, win, .{ .xic = ic }) catch {};
         }
     }
 
@@ -1635,7 +1639,7 @@ pub fn destroyView(view: *root.View) void {
     if (view.handle) |h| {
         const win: Window = @intFromPtr(h);
         if (impl.xic_map.fetchRemove(win)) |kv| {
-            XDestroyIC(kv.value);
+            XDestroyIC(kv.value.xic);
         }
         _ = XDestroyWindow(impl.display, win);
         _ = XFlush(impl.display);
@@ -2082,33 +2086,35 @@ pub fn getClipboard(view: *root.View, clipboard: root.Clipboard, type_index: u32
 pub fn startTextInput(view: *root.View, rect: root.TextInputRect) root.Status {
     const impl = getWorldImpl(view.world) orelse return .success;
     const win: Window = @intFromPtr(view.handle orelse return .success);
-    const xic = impl.xic_map.get(win) orelse return .success;
+    const ic = impl.xic_map.getPtr(win) orelse return .success;
     var spot = XPoint{
         .x = @intCast(@min(@max(rect.x, std.math.minInt(c_short)), std.math.maxInt(c_short))),
         .y = @intCast(@min(@max(rect.y +| @as(i32, @intCast(@min(rect.height, std.math.maxInt(i16)))), std.math.minInt(c_short)), std.math.maxInt(c_short))),
     };
-    _ = XSetICValues(xic, XNSpotLocation, &spot, @as(?*anyopaque, null));
-    XSetICFocus(xic);
+    _ = XSetICValues(ic.xic, XNSpotLocation, &spot, @as(?*anyopaque, null));
+    ic.text_input = true;
+    XSetICFocus(ic.xic);
     return .success;
 }
 
 pub fn stopTextInput(view: *root.View) root.Status {
     const impl = getWorldImpl(view.world) orelse return .success;
     const win: Window = @intFromPtr(view.handle orelse return .success);
-    const xic = impl.xic_map.get(win) orelse return .success;
-    XUnsetICFocus(xic);
+    const ic = impl.xic_map.getPtr(win) orelse return .success;
+    ic.text_input = false;
+    XUnsetICFocus(ic.xic);
     return .success;
 }
 
 pub fn setTextInputRect(view: *root.View, rect: root.TextInputRect) root.Status {
     const impl = getWorldImpl(view.world) orelse return .success;
     const win: Window = @intFromPtr(view.handle orelse return .success);
-    const xic = impl.xic_map.get(win) orelse return .success;
+    const ic = impl.xic_map.get(win) orelse return .success;
     var spot = XPoint{
         .x = @intCast(@min(@max(rect.x, std.math.minInt(c_short)), std.math.maxInt(c_short))),
         .y = @intCast(@min(@max(rect.y +| @as(i32, @intCast(@min(rect.height, std.math.maxInt(i16)))), std.math.minInt(c_short)), std.math.maxInt(c_short))),
     };
-    _ = XSetICValues(xic, XNSpotLocation, &spot, @as(?*anyopaque, null));
+    _ = XSetICValues(ic.xic, XNSpotLocation, &spot, @as(?*anyopaque, null));
     return .success;
 }
 
