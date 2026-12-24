@@ -499,6 +499,7 @@ pub const World = struct {
     view_map: ViewMap = .empty,
     type: WorldType,
     flags: WorldFlags = .{},
+    exposing: bool = false,
     strings: [string_hint_count]?[]u8 = @splat(null),
 
     pub fn init(allocator: std.mem.Allocator, world_type: WorldType, flags: WorldFlags) !*World {
@@ -865,13 +866,21 @@ pub const View = struct {
     }
 
     pub fn obscureView(self: *View) Status {
-        if (self.handle == null) return .bad_call;
+        if (self.handle == null or self.world.exposing) return .bad_call;
         return backend.obscureView(self);
     }
 
     pub fn obscureRegion(self: *View, x: i32, y: i32, width: u32, height: u32) Status {
-        if (self.handle == null) return .bad_call;
-        return backend.obscureRegion(self, x, y, width, height);
+        if (self.handle == null or self.world.exposing) return .bad_call;
+        const c = self.last_configure;
+        const size: Area = if (self.configured) .{ .width = c.width, .height = c.height } else self.getSizeHint(.default_size);
+        if (width == 0 or height == 0 or x > size.width or y > size.height) return .bad_parameter;
+        const x0 = @max(x, 0);
+        const y0 = @max(y, 0);
+        const x1 = @min(@as(i64, x) + width, size.width);
+        const y1 = @min(@as(i64, y) + height, size.height);
+        if (x1 <= x0 or y1 <= y0) return .success;
+        return backend.obscureRegion(self, x0, y0, @intCast(x1 - x0), @intCast(y1 - y0));
     }
 
     pub fn grabFocus(self: *View) Status {
@@ -1096,6 +1105,12 @@ pub const common = struct {
         }
         if (view.event_func) |f| {
             const t = @as(EventType, event.*);
+            const world = view.world;
+            const was_exposing = world.exposing;
+            if (t == .expose) world.exposing = true;
+            defer if (t == .expose) {
+                world.exposing = was_exposing;
+            };
             const needs_enter = (t == .expose or t == .configure or t == .update);
             if (needs_enter and view.graphics_backend != .stub and view.gl_context != 0) {
                 const gb: ?GraphicsBackend = switch (view.graphics_backend) {

@@ -923,7 +923,7 @@ pub fn prefersReducedMotion(_: *Core) bool {
 
 pub fn refresh(self: *Core) void {
     const wake: zpugl.Event = .{ .client = .{ .data1 = 0, .data2 = 0 } };
-    if (self.view.sendEvent(&wake) == .unsupported) _ = self.view.obscureView();
+    if (self.view.sendEvent(&wake) == .unsupported) _ = zpugl.backend_impl.obscureView(self.view);
 }
 
 pub fn resize(self: *Core, w: u32, h: u32) void {
