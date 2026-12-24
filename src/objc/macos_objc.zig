@@ -221,8 +221,12 @@ fn sendRect(comptime f: anytype, p: *anyopaque, x: CGFloat, y: CGFloat, w: CGFlo
     f(p, std.math.lossyCast(i16, x), std.math.lossyCast(i16, y), std.math.lossyCast(u16, w), std.math.lossyCast(u16, h));
 }
 
+extern "c" fn NSIntersectionRect(a: NSRect, b: NSRect) NSRect;
+
+/// AppKit may pass a dirty rect that reaches out of the view, below the title bar for example.
 fn impDrawRect(self: c.id, _: c.SEL, dirty: NSRect) callconv(.c) void {
-    exposeIfVisible(self, dirty);
+    const rect = NSIntersectionRect(dirty, objFromId(self).msgSend(NSRect, "bounds", .{}));
+    if (rect.size.width > 0 and rect.size.height > 0) exposeIfVisible(self, rect);
 }
 
 fn impSetFrameSize(self: c.id, _: c.SEL, new_size: NSSize) callconv(.c) void {
@@ -309,6 +313,18 @@ fn impApplyPendingStyle(self: c.id, _: c.SEL) callconv(.c) void {
 fn impFullscreenDidFail(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
     wordIvar(self, "fullscreenChange").* = @backingInt(FullscreenChange.none);
     sendConfigure(self, false);
+}
+
+fn impBackingPropertiesChanged(self: c.id, _: c.SEL) callconv(.c) void {
+    const view = objFromId(self);
+    view.msgSendSuper(nsView(), void, "viewDidChangeBackingProperties", .{});
+    const win = view.msgSend(c.id, "window", .{}) orelse return;
+    if (ivarPtr(self) == null) return;
+    if (metal_view_class) |cls| if (view.msgSend(bool, "isKindOfClass:", .{cls})) {
+        view.msgSend(objc.Object, "layer", .{}).msgSend(void, "setContentsScale:", .{objFromId(win).msgSend(CGFloat, "backingScaleFactor", .{})});
+    };
+    sendConfigure(self, false);
+    view.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
 fn impViewWillStartLiveResize(self: c.id, _: c.SEL) callconv(.c) void {
@@ -889,8 +905,8 @@ fn editKey(self: c.id, key: u32, keycode: u32) void {
     const p = ivarPtr(self) orelse return;
     const cmd: u32 = 1 << 3;
     const at = pointerPoint(self);
-    zpugl_on_key(p, true, 0, at.x, at.y, keycode, key, cmd);
-    zpugl_on_key(p, false, 0, at.x, at.y, keycode, key, cmd);
+    zpugl_on_key(p, true, zpugl_mac_get_time(), at.x, at.y, keycode, key, cmd);
+    zpugl_on_key(p, false, zpugl_mac_get_time(), at.x, at.y, keycode, key, cmd);
 }
 fn impCut(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
     editKey(self, 'x', 7);
@@ -947,6 +963,7 @@ fn ensureViewClass() objc.Class {
     _ = cls.addIvar("fullscreenChange");
     _ = cls.addIvar("pendingStyle");
     _ = cls.addIvar("focused");
+    _ = cls.addIvar("clientSource");
     std.debug.assert(cls.addMethod("acceptsFirstResponder", impAcceptsFirstResponder));
     std.debug.assert(cls.addMethod("isFlipped", impIsFlipped));
     std.debug.assert(cls.addMethod("windowShouldClose:", impWindowShouldClose));
@@ -963,6 +980,7 @@ fn ensureViewClass() objc.Class {
     std.debug.assert(cls.addMethod("windowWillStartLiveResize:", impWindowWillStartLiveResize));
     std.debug.assert(cls.addMethod("windowDidEndLiveResize:", impWindowDidEndLiveResize));
     std.debug.assert(cls.addMethod("windowWillResize:toSize:", impWindowWillResize));
+    std.debug.assert(cls.addMethod("viewDidChangeBackingProperties", impBackingPropertiesChanged));
     std.debug.assert(cls.addMethod("viewWillStartLiveResize", impViewWillStartLiveResize));
     std.debug.assert(cls.addMethod("viewDidEndLiveResize", impViewDidEndLiveResize));
     std.debug.assert(cls.addMethod("zpuglOcclusionChanged:", impOcclusionChanged));
@@ -1177,6 +1195,7 @@ export fn zpugl_mac_create_view(
         .size = .{ .width = w, .height = h },
     }});
     _ = view_ptr;
+    addClientSource(view.value);
     if (metal) {
         view.msgSend(void, "setWantsLayer:", .{true});
         view.msgSend(void, "setLayerContentsRedrawPolicy:", .{NSViewLayerContentsRedrawOnSetNeedsDisplay});
@@ -1240,6 +1259,7 @@ export fn zpugl_mac_destroy_view(native: usize) void {
     if (native == 0) return;
     const view: objc.Object = .{ .value = @ptrFromInt(native) };
     if (ivarPtr(view.value)) |p| stopViewTimers(@intFromPtr(p));
+    removeClientSource(view.value);
     nsClass("NSNotificationCenter").msgSend(objc.Object, "defaultCenter", .{}).msgSend(void, "removeObserver:", .{view});
     zpugl_mac_stop_text_input(native);
     const win_id = view.msgSend(c.id, "window", .{});
@@ -1499,53 +1519,87 @@ export fn zpugl_mac_update(timeout: f64) void {
     }
 }
 
-const ClientEvent = struct { window: NSInteger, data1: usize, data2: usize };
+const ClientEvent = struct { native: usize, data1: usize, data2: usize };
 
-const CFRunLoopObserverContext = extern struct {
+const CFRunLoopSourceContext = extern struct {
     version: isize = 0,
     info: ?*anyopaque,
     retain: ?*const anyopaque = null,
-    release: ?*const fn (?*anyopaque) callconv(.c) void,
+    release: ?*const anyopaque = null,
     copyDescription: ?*const anyopaque = null,
+    equal: ?*const anyopaque = null,
+    hash: ?*const anyopaque = null,
+    schedule: ?*const anyopaque = null,
+    cancel: ?*const anyopaque = null,
+    perform: *const fn (?*anyopaque) callconv(.c) void,
 };
-const kCFRunLoopBeforeSources: usize = 1 << 2;
 extern "c" const kCFRunLoopCommonModes: *anyopaque;
 extern "c" fn CFRunLoopGetMain() *anyopaque;
-extern "c" fn CFRunLoopObserverCreate(allocator: ?*anyopaque, activities: usize, repeats: bool, order: isize, callout: *const fn (?*anyopaque, usize, ?*anyopaque) callconv(.c) void, context: *const CFRunLoopObserverContext) ?*anyopaque;
-extern "c" fn CFRunLoopAddObserver(rl: *anyopaque, observer: *anyopaque, mode: *anyopaque) void;
+extern "c" fn CFRunLoopSourceCreate(allocator: ?*anyopaque, order: isize, context: *const CFRunLoopSourceContext) ?*anyopaque;
+extern "c" fn CFRunLoopAddSource(rl: *anyopaque, source: *anyopaque, mode: *anyopaque) void;
+extern "c" fn CFRunLoopSourceSignal(source: *anyopaque) void;
+extern "c" fn CFRunLoopSourceInvalidate(source: *anyopaque) void;
+extern "c" fn CFRunLoopWakeUp(rl: *anyopaque) void;
 extern "c" fn CFRelease(cf: *anyopaque) void;
 
-fn clientFire(_: ?*anyopaque, _: usize, info: ?*anyopaque) callconv(.c) void {
-    const ev: *const ClientEvent = @ptrCast(@alignCast(info.?));
-    const pool = objc.AutoreleasePool.init();
-    defer pool.deinit();
-    const win = nsApp().msgSend(c.id, "windowWithWindowNumber:", .{ev.window}) orelse return;
-    const p = zigViewOfWindow(objFromId(win)) orelse return;
-    zpugl_on_client(p, ev.data1, ev.data2);
+var clients_mutex: SpinMutex = .{};
+var clients: std.ArrayList(ClientEvent) = .empty;
+
+fn takeClient(native: usize) ?ClientEvent {
+    clients_mutex.lock();
+    defer clients_mutex.unlock();
+    for (clients.items, 0..) |ev, i| if (ev.native == native) return clients.orderedRemove(i);
+    return null;
 }
 
-fn clientFree(info: ?*anyopaque) callconv(.c) void {
-    std.heap.c_allocator.destroy(@as(*ClientEvent, @ptrCast(@alignCast(info.?))));
+fn pendingClients(native: usize) usize {
+    clients_mutex.lock();
+    defer clients_mutex.unlock();
+    var n: usize = 0;
+    for (clients.items) |ev| n += @intFromBool(ev.native == native);
+    return n;
+}
+
+/// Events sent by a handler wait for the next round. A handler may destroy the view, that drops its events.
+fn clientsPerform(info: ?*anyopaque) callconv(.c) void {
+    const pool = objc.AutoreleasePool.init();
+    defer pool.deinit();
+    const native = @intFromPtr(info.?);
+    for (0..pendingClients(native)) |_| {
+        const ev = takeClient(native) orelse return;
+        if (ivarPtr(@ptrFromInt(native))) |p| zpugl_on_client(p, ev.data1, ev.data2);
+    }
+}
+
+fn addClientSource(view: c.id) void {
+    const source = CFRunLoopSourceCreate(null, 0, &.{ .info = @ptrCast(view), .perform = clientsPerform }).?;
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+    wordIvar(view, "clientSource").* = @intFromPtr(source);
+}
+
+fn removeClientSource(view: c.id) void {
+    const source: *anyopaque = @ptrFromInt(wordIvar(view, "clientSource").*);
+    CFRunLoopSourceInvalidate(source);
+    CFRelease(source);
+    while (takeClient(@intFromPtr(view))) |_| {}
 }
 
 export fn zpugl_mac_send_client(native: usize, data1: usize, data2: usize) u32 {
-    const pool = objc.AutoreleasePool.init();
-    defer pool.deinit();
-    const win = viewWindow(native) orelse return 1;
-    const ev = std.heap.c_allocator.create(ClientEvent) catch return 1;
-    ev.* = .{ .window = win.msgSend(NSInteger, "windowNumber", .{}), .data1 = data1, .data2 = data2 };
-    const context: CFRunLoopObserverContext = .{ .info = ev, .release = clientFree };
-    const observer = CFRunLoopObserverCreate(null, kCFRunLoopBeforeSources, false, 0, clientFire, &context) orelse {
-        std.heap.c_allocator.destroy(ev);
-        return 1;
-    };
-    CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
-    CFRelease(observer);
+    {
+        clients_mutex.lock();
+        defer clients_mutex.unlock();
+        clients.append(std.heap.c_allocator, .{ .native = native, .data1 = data1, .data2 = data2 }) catch return 1;
+    }
+    CFRunLoopSourceSignal(@ptrFromInt(wordIvar(@ptrFromInt(native), "clientSource").*));
+    CFRunLoopWakeUp(CFRunLoopGetMain());
     return 0;
 }
 
+/// The clock of the NSEvent timestamps.
 export fn zpugl_mac_get_time() f64 {
-    return nsClass("NSDate").msgSend(NSTimeInterval, "timeIntervalSinceReferenceDate", .{});
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.UPTIME_RAW, &ts);
+    return @as(f64, @floatFromInt(ts.sec)) + @as(f64, @floatFromInt(ts.nsec)) / std.time.ns_per_s;
 }
 
 /// AppKit ignores toggleFullScreen while a fullscreen animation runs, the style is applied when it ends.

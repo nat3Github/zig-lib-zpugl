@@ -413,7 +413,7 @@ pub fn sendEvent(view: *root.View, event: *const root.Event) root.Status {
             const r = zpugl_mac_send_close(native);
             return if (r == 0) .success else .failure;
         },
-        .client => |cl| return if (view.world.type == .module or view.parent != 0) .unsupported else if (zpugl_mac_send_client(native, cl.data1, cl.data2) == 0) .success else .failure,
+        .client => |cl| return if (zpugl_mac_send_client(native, cl.data1, cl.data2) == 0) .success else .failure,
         else => return .unsupported,
     }
 }
