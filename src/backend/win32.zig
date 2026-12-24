@@ -1342,6 +1342,8 @@ pub fn realized(view: *root.View) void {
 
 pub fn destroyView(view: *root.View) void {
     if (view.handle) |h| {
+        // DestroyWindow sends WM_KILLFOCUS and more, the unrealize event is the last one of the view.
+        _ = SetWindowLongPtrW(h, GWLP_USERDATA, 0);
         if (view.impl) |p| {
             const vi: *ViewImpl = @ptrCast(@alignCast(p));
             if (dropTarget(view)) |dt| {
@@ -1353,6 +1355,13 @@ pub fn destroyView(view: *root.View) void {
         }
         if (getWindowExStyle(h) & WS_EX_DLGMODALFRAME != 0) _ = EnableWindow(GetWindow(h, GW_OWNER), 1);
         view.style.mapped = false;
+        if (getWorldImpl(view.world)) |impl| {
+            var i = impl.timers.items.len;
+            while (i > 0) {
+                i -= 1;
+                if (impl.timers.items[i].view == view) _ = impl.timers.swapRemove(i);
+            }
+        }
         _ = DestroyWindow(h);
         view.handle = null;
     }

@@ -1403,7 +1403,7 @@ pub fn update(world: *root.World, timeout: f64) root.Status {
 
     checkTimers(world, impl);
 
-    if (timeout == 0) return .success;
+    if (timeout == 0 and impl.fd_watchers.items.len == 0) return .success;
 
     // Wait for events with timeout using poll (X connection FD + user-watched FDs)
     const x_fd = XConnectionNumber(display);
