@@ -501,6 +501,7 @@ pub extern fn glXSwapBuffers(display: *Display, drawable: GLXDrawable) void;
 pub extern fn glXChooseFBConfig(display: *Display, screen: c_int, attribList: [*]const c_int, nelements: *c_int) ?[*]GLXFBConfig;
 pub extern fn glXCreateNewContext(display: *Display, config: GLXFBConfig, renderType: c_int, shareList: ?GLXContext, direct: Bool_x) ?GLXContext;
 pub extern fn glXGetProcAddress(procname: [*:0]const u8) ?*anyopaque;
+pub extern fn glXQueryExtensionsString(display: *Display, screen: c_int) ?[*:0]const u8;
 pub extern fn glXGetVisualFromFBConfig(display: *Display, config: GLXFBConfig) ?*XVisualInfo;
 
 // --- Timer ---
@@ -1519,6 +1520,17 @@ pub fn createView(view: *root.View) root.Status {
             @ptrCast(&version),
             1,
         );
+    }
+
+    const window_type: ?[*:0]const u8 = switch (view.getHint(.view_type)) {
+        @backingInt(root.ViewType.normal) => "_NET_WM_WINDOW_TYPE_NORMAL",
+        @backingInt(root.ViewType.utility) => "_NET_WM_WINDOW_TYPE_UTILITY",
+        @backingInt(root.ViewType.dialog) => "_NET_WM_WINDOW_TYPE_DIALOG",
+        else => null,
+    };
+    if (window_type) |name| {
+        const atom = XInternAtom(display, name, 0);
+        _ = XChangeProperty(display, win, XInternAtom(display, "_NET_WM_WINDOW_TYPE", 0), XA_ATOM, 32, PropModeReplace, @ptrCast(&atom), 1);
     }
 
     // Size hints

@@ -1264,12 +1264,13 @@ pub fn createView(view: *root.View) root.Status {
     const x: c_int = if (has_pos and on_screen) pos.x else @bitCast(@as(u32, 0x80000000)); // CW_USEDEFAULT
     const y: c_int = if (has_pos and on_screen) pos.y else 0;
 
+    const decorated: DWORD = if (view.getHint(.view_type) == @backingInt(root.ViewType.dialog)) WS_OVERLAPPEDWINDOW & ~WS_MINIMIZEBOX else WS_OVERLAPPEDWINDOW;
     const style: DWORD = if (view.parent != 0)
         WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
     else if (view.getHint(.resizable) != 0)
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
+        decorated | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
     else
-        WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX) | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+        decorated & ~(WS_THICKFRAME | WS_MAXIMIZEBOX) | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
 
     const parent_hwnd: HWND = if (view.parent != 0) @ptrFromInt(view.parent) else null;
     var frame = RECT{ .left = 0, .top = 0, .right = w, .bottom = h };
@@ -1295,6 +1296,7 @@ pub fn createView(view: *root.View) root.Status {
 
     view.handle = hwnd;
     applyTitle(view);
+    if (view.getHint(.dark_frame) == 1) _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &@as(BOOL, 1), @sizeOf(BOOL));
     view.visible = view.parent != 0;
     view.style.mapped = view.visible;
     if (view.transient_parent != 0) {
@@ -1460,7 +1462,9 @@ pub fn osStyle(view: *root.View) root.ViewStyleFlags {
 }
 
 extern "dwmapi" fn DwmGetWindowAttribute(hwnd: HWND, attribute: DWORD, value: *anyopaque, size: DWORD) callconv(.winapi) i32;
+extern "dwmapi" fn DwmSetWindowAttribute(hwnd: HWND, attribute: DWORD, value: *const anyopaque, size: DWORD) callconv(.winapi) i32;
 const DWMWA_CLOAKED: DWORD = 14;
+const DWMWA_USE_IMMERSIVE_DARK_MODE: DWORD = 20;
 
 pub fn isOccluded(view: *root.View) bool {
     const own = view.handle orelse return false;

@@ -43,6 +43,11 @@ pub fn create(v: ?*anyopaque) root.Status {
     };
     if (ctx == 0) return .create_context_failed;
     view.gl_context = ctx;
+    if (swap_interval >= 0 and !is_android) switch (builtin.os.tag) {
+        .windows => win32_gl_swap_interval(ctx, swap_interval),
+        .linux => x11_gl_swap_interval(ctx, swap_interval),
+        else => {},
+    };
     return .success;
 }
 
@@ -281,6 +286,14 @@ fn win32_gl_destroy(view: *root.View) void {
     view.world.allocator.destroy(ctx);
 }
 
+fn win32_gl_swap_interval(ctx_ptr: usize, interval: i32) void {
+    if (builtin.os.tag != .windows) return;
+    if (!win32_gl_enter(ctx_ptr)) return;
+    defer win32_gl_leave(ctx_ptr, false);
+    const proc = win32.wglGetProcAddress("wglSwapIntervalEXT") orelse return;
+    _ = @as(*const fn (c_int) callconv(.winapi) win32.BOOL, @ptrCast(proc))(interval);
+}
+
 fn win32_gl_enter(ctx_ptr: usize) bool {
     if (builtin.os.tag != .windows) return true;
     const ctx: *WglCtx = @ptrFromInt(ctx_ptr);
@@ -422,6 +435,17 @@ fn x11_gl_destroy(view: *root.View) void {
     _ = x11_mod.glXMakeCurrent(glx.display, 0, null);
     x11_mod.glXDestroyContext(glx.display, glx.ctx);
     view.world.allocator.destroy(glx);
+}
+
+fn x11_gl_swap_interval(ctx_ptr: usize, interval: i32) void {
+    if (builtin.os.tag != .linux or is_android) return;
+    const glx: *GlxCtx = @ptrFromInt(ctx_ptr);
+    const extensions = x11.glXQueryExtensionsString(glx.display, x11.XDefaultScreen(glx.display)) orelse return;
+    if (std.mem.find(u8, std.mem.span(extensions), "GLX_EXT_swap_control") == null) return;
+    const proc = x11.glXGetProcAddress("glXSwapIntervalEXT") orelse return;
+    x11_gl_enter(ctx_ptr);
+    defer x11_gl_leave(ctx_ptr, false);
+    @as(*const fn (*x11.Display, x11.GLXDrawable, c_int) callconv(.c) void, @ptrCast(proc))(glx.display, glx.drawable, interval);
 }
 
 fn x11_gl_enter(ctx_ptr: usize) void {
