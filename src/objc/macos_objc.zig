@@ -21,8 +21,6 @@ const NSWindowStyleMaskTitled: NSUInteger = 1 << 0;
 const NSWindowStyleMaskClosable: NSUInteger = 1 << 1;
 const NSWindowStyleMaskMiniaturizable: NSUInteger = 1 << 2;
 const NSWindowStyleMaskResizable: NSUInteger = 1 << 3;
-const NSWindowStyleMaskUtilityWindow: NSUInteger = 1 << 4;
-const NSWindowStyleMaskDocModalWindow: NSUInteger = 1 << 6;
 const NSWindowStyleMaskFullScreen: NSUInteger = 1 << 14;
 
 const NSBackingStoreBuffered: NSUInteger = 2;
@@ -209,10 +207,13 @@ fn impWindowShouldClose(self: c.id, _: c.SEL, _: c.id) callconv(.c) bool {
     return false;
 }
 
+/// AppKit also draws views of a hidden window, exposeMissed asks for the frame again when the window shows.
 fn exposeIfVisible(self: c.id, rect: NSRect) void {
     const p = ivarPtr(self) orelse return;
     const win = objFromId(self).msgSend(c.id, "window", .{}) orelse return;
-    if (!objFromId(win).msgSend(bool, "isVisible", .{})) return;
+    const visible = objFromId(win).msgSend(bool, "isVisible", .{});
+    wordIvar(self, "exposeMissed").* = @intFromBool(!visible);
+    if (!visible) return;
     if (objFromId(self).msgSend(bool, "isHiddenOrHasHiddenAncestor", .{})) return;
     sendRect(zpugl_on_expose, p, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
 }
@@ -361,6 +362,7 @@ fn impWindowDidEndLiveResize(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
 fn impOcclusionChanged(self: c.id, _: c.SEL, note: c.id) callconv(.c) void {
     const win = objFromId(self).msgSend(c.id, "window", .{}) orelse return;
     if (objFromId(note).msgSend(c.id, "object", .{}) != win) return;
+    if (wordIvar(self, "exposeMissed").* != 0 and objFromId(win).msgSend(bool, "isVisible", .{})) objFromId(self).msgSend(void, "setNeedsDisplay:", .{true});
     sendConfigure(self, false);
 }
 
@@ -522,6 +524,7 @@ fn impKeyDown(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     const keycode = ev.msgSend(u16, "keyCode", .{});
     const k = keyFromEvent(ev);
     const zp = ivarPtr(self) orelse return;
+    wordIvar(self, "menuKey").* = 0;
     if (zpugl_ignores_repeat(zp) and ev.msgSend(bool, "isARepeat", .{})) return;
     const p = eventPoint(self, ev);
     zpugl_on_key(zp, true, time, p.x, p.y, keycode, k.key, modsFromFlags(flags));
@@ -541,6 +544,9 @@ fn impKeyUp(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     const keycode = ev.msgSend(u16, "keyCode", .{});
     const k = keyFromEvent(ev);
     const p = eventPoint(self, ev);
+    const menu_key = wordIvar(self, "menuKey").*;
+    wordIvar(self, "menuKey").* = 0;
+    if (menu_key != 0 and menu_key == k.key) return;
     if (ivarPtr(self)) |zp| zpugl_on_key(zp, false, time, p.x, p.y, keycode, k.key, modsFromFlags(flags));
 }
 
@@ -579,6 +585,7 @@ fn crossImpl(self: c.id, event: c.id, entered: bool) void {
 }
 
 fn impMouseEntered(self: c.id, _: c.SEL, ev: c.id) callconv(.c) void {
+    if (ivarPtr(self) == null) return;
     wordIvar(self, "tracked").* = 1;
     nsCursor(wordIvar(self, "cursor").*).msgSend(void, "set", .{});
     crossImpl(self, ev, true);
@@ -912,8 +919,10 @@ fn impInsertText(self: c.id, _: c.SEL, string: c.id, _: NSRange) callconv(.c) vo
     }
 }
 
+/// The menu takes the keyDown of its shortcut. Press and release are sent here, impKeyUp drops the keyUp that follows.
 fn editKey(self: c.id, key: u32, keycode: u32) void {
     const p = ivarPtr(self) orelse return;
+    wordIvar(self, "menuKey").* = key;
     const cmd: u32 = 1 << 3;
     const at = pointerPoint(self);
     zpugl_on_key(p, true, zpugl_mac_get_time(), at.x, at.y, keycode, key, cmd);
@@ -977,6 +986,8 @@ fn ensureViewClass() objc.Class {
     _ = cls.addIvar("clientSource");
     _ = cls.addIvar("cursor");
     _ = cls.addIvar("tracked");
+    _ = cls.addIvar("exposeMissed");
+    _ = cls.addIvar("menuKey");
     std.debug.assert(cls.addMethod("acceptsFirstResponder", impAcceptsFirstResponder));
     std.debug.assert(cls.addMethod("isFlipped", impIsFlipped));
     std.debug.assert(cls.addMethod("windowShouldClose:", impWindowShouldClose));
@@ -1186,7 +1197,6 @@ export fn zpugl_mac_create_view(
     h: f64,
     resizable: bool,
     dark_frame: bool,
-    view_type: u32,
     has_pos: bool,
     metal: bool,
 ) usize {
@@ -1225,8 +1235,6 @@ export fn zpugl_mac_create_view(
     } else {
         var style: NSUInteger = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
         if (resizable) style |= NSWindowStyleMaskResizable;
-        if (view_type == 1) style |= NSWindowStyleMaskUtilityWindow;
-        if (view_type == 2) style |= NSWindowStyleMaskDocModalWindow;
 
         const win = nsClass("NSWindow")
             .msgSend(objc.Object, "alloc", .{})
@@ -1267,12 +1275,15 @@ export fn zpugl_mac_realized(native: usize, view_ptr: *anyopaque) void {
     sendConfigure(view.value, false);
 }
 
+/// AppKit may still deliver a waiting event to the native view later, without zigView it goes nowhere.
+/// Closing a window hides its child windows, they are detached first.
 export fn zpugl_mac_destroy_view(native: usize) void {
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
     if (native == 0) return;
     const view: objc.Object = .{ .value = @ptrFromInt(native) };
     if (ivarPtr(view.value)) |p| stopViewTimers(@intFromPtr(p));
+    setIvarPtr(view.value, null);
     removeClientSource(view.value);
     nsClass("NSNotificationCenter").msgSend(objc.Object, "defaultCenter", .{}).msgSend(void, "removeObserver:", .{view});
     zpugl_mac_stop_text_input(native);
@@ -1291,6 +1302,11 @@ export fn zpugl_mac_destroy_view(native: usize) void {
     view.msgSend(void, "removeFromSuperview", .{});
     if (owned_window) |wo| {
         wo.msgSend(void, "setDelegate:", .{@as(c.id, null)});
+        if (wo.msgSend(c.id, "childWindows", .{})) |list| {
+            const children = objFromId(list).msgSend(objc.Object, "copy", .{});
+            defer children.release();
+            for (0..children.msgSend(NSUInteger, "count", .{})) |i| wo.msgSend(void, "removeChildWindow:", .{children.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, i)})});
+        }
         wo.msgSend(void, "close", .{});
     }
     view.release();
@@ -1518,6 +1534,7 @@ export fn zpugl_mac_set_transient_parent(child_native: usize, parent_native: usi
     return 0;
 }
 
+/// NSApp drops the keyUp of a key released while Command is down, its window gets it directly like in SDL.
 export fn zpugl_mac_update(timeout: f64) void {
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
@@ -1538,7 +1555,9 @@ export fn zpugl_mac_update(timeout: f64) void {
         });
         if (ev == null) break;
         const evo = objFromId(ev);
-        app.msgSend(void, "sendEvent:", .{evo});
+        const command_up = evo.msgSend(NSUInteger, "type", .{}) == NSEventTypeKeyUp and evo.msgSend(NSUInteger, "modifierFlags", .{}) & NSEventModifierFlagCommand != 0;
+        const key_window = if (command_up) app.msgSend(c.id, "keyWindow", .{}) else null;
+        (if (key_window != null) objFromId(key_window) else app).msgSend(void, "sendEvent:", .{evo});
         until = NSDate.msgSend(objc.Object, "distantPast", .{});
     }
 }
@@ -1796,13 +1815,6 @@ fn utiToMime(uti: []const u8) []const u8 {
     return uti; // pass-through
 }
 
-fn mimeToUti(mime: []const u8) ?[]const u8 {
-    for (uti_mime_map) |p| {
-        if (std.mem.eql(u8, p.mime, mime)) return p.uti;
-    }
-    return null;
-}
-
 var clip_type_buf: [128]u8 = undefined;
 
 fn pasteboardOf(native: usize, clipboard: u32) ?objc.Object {
@@ -1821,9 +1833,10 @@ fn offeredTypes(native: usize, clipboard: u32) ?objc.Object {
     const offered = nsClass("NSMutableArray").msgSend(objc.Object, "array", .{});
     for (0..types.msgSend(NSUInteger, "count", .{})) |i| {
         const uti = types.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, i)});
-        if (!registered.msgSend(bool, "containsObject:", .{uti})) continue;
+        const mime = registered.msgSend(c.id, "objectForKey:", .{uti}) orelse continue;
         for (0..offered.msgSend(NSUInteger, "count", .{})) |j| {
-            if (std.mem.eql(u8, mimeOf(offered.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, j)})), mimeOf(uti))) break;
+            const other = registered.msgSend(objc.Object, "objectForKey:", .{offered.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, j)})});
+            if (other.msgSend(bool, "isEqualToString:", .{mime})) break;
         } else offered.msgSend(void, "addObject:", .{uti});
     }
     return offered;
@@ -1835,8 +1848,18 @@ fn offeredType(native: usize, clipboard: u32, index: u32) ?objc.Object {
     return types.msgSend(objc.Object, "objectAtIndex:", .{@as(NSUInteger, index)});
 }
 
-fn mimeOf(uti: objc.Object) []const u8 {
-    return utiToMime(std.mem.span(uti.msgSend([*:0]const u8, "UTF8String", .{})));
+/// A drag names a type as registerDropType got it, the system knows several MIME types for one UTI.
+fn mimeOf(native: usize, clipboard: u32, uti: objc.Object) []const u8 {
+    if (clipboard != 1) return utiToMime(std.mem.span(uti.msgSend([*:0]const u8, "UTF8String", .{})));
+    const registered = objFromId(dropIvarsGet(@ptrFromInt(native)).drop_types);
+    return std.mem.span(registered.msgSend(objc.Object, "objectForKey:", .{uti}).msgSend([*:0]const u8, "UTF8String", .{}));
+}
+
+/// The UTI the system declares for a MIME type.
+fn systemUti(mime: objc.Object) ?objc.Object {
+    const cls = objc.getClass("UTType") orelse return null;
+    const found = objFromId(cls.msgSend(c.id, "typeWithMIMEType:", .{mime}) orelse return null);
+    return if (found.msgSend(bool, "isDynamic", .{})) null else found.msgSend(objc.Object, "identifier", .{});
 }
 
 /// Every file of a drag as a URL with its path, one per line. Finder drags file reference URLs.
@@ -1881,7 +1904,7 @@ export fn zpugl_mac_get_num_clipboard_types(native: usize, clipboard: u32) u32 {
 export fn zpugl_mac_get_clipboard_type(native: usize, clipboard: u32, idx: u32) ?[*:0]const u8 {
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
-    const mime = mimeOf(offeredType(native, clipboard, idx) orelse return null);
+    const mime = mimeOf(native, clipboard, offeredType(native, clipboard, idx) orelse return null);
     const n = @min(mime.len, clip_type_buf.len - 1);
     @memcpy(clip_type_buf[0..n], mime[0..n]);
     clip_type_buf[n] = 0;
@@ -1893,37 +1916,19 @@ export fn zpugl_mac_register_drop_type(native: usize, mime: [*:0]const u8) u32 {
     defer pool.deinit();
     if (native == 0) return 1;
     const view: objc.Object = .{ .value = @ptrFromInt(native) };
-    const mime_slice = std.mem.span(mime);
-
-    // Look up internal map first; may yield multiple UTIs.
-    var registered_any = false;
-    const NSMutableArray = nsClass("NSMutableArray");
-    const NSString = nsClass("NSString");
-
-    // Get/create dropTypes ivar storage.
-    var arr_id = c.object_getIvar(view.value, c.object_getInstanceVariable(view.value, "dropTypes", null));
-    var arr: objc.Object = undefined;
-    if (arr_id == null) {
-        arr = NSMutableArray.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "init", .{});
-        setIvar(view.value, "dropTypes", arr.value);
-        arr_id = arr.value;
-    } else {
-        arr = .{ .value = arr_id };
-    }
-
-    for (uti_mime_map) |p| {
-        if (std.mem.eql(u8, p.mime, mime_slice)) {
-            const ns_uti = NSString.msgSend(objc.Object, "stringWithUTF8String:", .{@as([*:0]const u8, p.uti.ptr)});
-            arr.msgSend(void, "addObject:", .{ns_uti});
-            registered_any = true;
-        }
-    }
-    if (!registered_any) {
-        // Pass through as-is.
-        const ns_uti = NSString.msgSend(objc.Object, "stringWithUTF8String:", .{mime});
-        arr.msgSend(void, "addObject:", .{ns_uti});
-    }
-    view.msgSend(void, "registerForDraggedTypes:", .{arr});
+    const nsmime = nsString(mime);
+    const types = objFromId(dropIvarsGet(view.value).drop_types orelse blk: {
+        const new = nsClass("NSMutableDictionary").msgSend(objc.Object, "new", .{});
+        setIvar(view.value, "dropTypes", new.value);
+        break :blk new.value;
+    });
+    var known = false;
+    for (uti_mime_map) |p| if (std.mem.eql(u8, p.mime, std.mem.span(mime))) {
+        types.msgSend(void, "setObject:forKey:", .{ nsmime, nsString(p.uti.ptr) });
+        known = true;
+    };
+    if (!known) types.msgSend(void, "setObject:forKey:", .{ nsmime, systemUti(nsmime) orelse nsmime });
+    view.msgSend(void, "registerForDraggedTypes:", .{types.msgSend(objc.Object, "allKeys", .{})});
     return 0;
 }
 

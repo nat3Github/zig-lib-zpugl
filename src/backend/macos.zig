@@ -194,7 +194,6 @@ pub extern fn zpugl_mac_create_view(
     h: f64,
     resizable: bool,
     dark_frame: bool,
-    view_type: u32,
     has_pos: bool,
     metal: bool,
 ) usize;
@@ -250,13 +249,12 @@ pub fn createView(view: *root.View) root.Status {
     const pos = view.pos_hints[@backingInt(root.PositionHint.default_position)];
     const resizable = hints[@backingInt(root.ViewHint.resizable)] != 0;
     const dark_frame = hints[@backingInt(root.ViewHint.dark_frame)] == @backingInt(root.ViewHintValue.true);
-    const view_type: u32 = @intCast(@max(0, hints[@backingInt(root.ViewHint.view_type)]));
     const has_pos = pos.x != std.math.minInt(i16) and pos.y != std.math.minInt(i16);
     const rx: f64 = @floatFromInt(if (has_pos) pos.x else 0);
     const ry: f64 = @floatFromInt(if (has_pos) pos.y else 0);
     const rw: f64 = @floatFromInt(size.width);
     const rh: f64 = @floatFromInt(size.height);
-    const native = zpugl_mac_create_view(view, view.parent, rx, ry, rw, rh, resizable, dark_frame, view_type, has_pos, view.graphics_backend == .metal or view.graphics_backend == .vulkan);
+    const native = zpugl_mac_create_view(view, view.parent, rx, ry, rw, rh, resizable, dark_frame, has_pos, view.graphics_backend == .metal or view.graphics_backend == .vulkan);
     if (native == 0) return .realize_failed;
     view.handle = @ptrFromInt(native);
     view.visible = view.parent != 0;
