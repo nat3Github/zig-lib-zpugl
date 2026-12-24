@@ -1541,8 +1541,9 @@ pub fn setCursor(view: *root.View, cursor: root.Cursor) root.Status {
         .all_scroll => IDC_SIZEALL,
     };
     const h = LoadCursorW(null, idc);
-    if (getOrInitViewImpl(view)) |vi| vi.cursor = h;
-    _ = SetCursor(h);
+    const vi = getOrInitViewImpl(view) orelse return .no_memory;
+    vi.cursor = h;
+    if (vi.mouse_tracked) _ = SetCursor(h);
     return .success;
 }
 

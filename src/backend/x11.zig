@@ -401,6 +401,7 @@ pub extern fn XFlush(display: *Display) c_int;
 pub extern fn XSync(display: *Display, discard: Bool_x) c_int;
 pub extern fn XPending(display: *Display) c_int;
 pub extern fn XNextEvent(display: *Display, event: *XEvent) c_int;
+pub extern fn XFilterEvent(event: *XEvent, w: Window) c_int;
 pub extern fn XConnectionNumber(display: *Display) c_int;
 pub extern fn XDefaultScreen(display: *Display) c_int;
 pub extern fn XDefaultRootWindow(display: *Display) Window;
@@ -587,6 +588,8 @@ pub const WorldImpl = struct {
     xim: ?XIM = null,
     xic_map: std.AutoHashMapUnmanaged(Window, XIC) = .{},
     held: std.StaticBitSet(256) = .empty,
+    /// Keys whose press the input method took, their release stays away from the view too.
+    composed: std.StaticBitSet(256) = .empty,
     expose: ?struct { win: usize, x0: c_int, y0: c_int, x1: c_int, y1: c_int } = null,
 };
 
@@ -732,6 +735,12 @@ fn stateMods(state: c_uint) root.Mods {
 // --- Event processing ---
 
 fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
+    // The filter sets the keycode of a commit to 0.
+    const keycode = if (xev.type == KeyPress) xev.key.keycode else 0;
+    if (XFilterEvent(xev, 0) != 0) {
+        if (xev.type == KeyPress) impl.composed.set(keycode);
+        return;
+    }
     const win_id: usize = @intCast(xev.any.window);
     const view = world.view_map.get(win_id) orelse return;
     const display = impl.display;
@@ -886,48 +895,30 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
             _ = common.dispatchEvent(view, &root.Event{ .focus_out = .{ .mode = mode } });
         },
         KeyPress, KeyRelease => {
+            // The input method commits text with a KeyPress of keycode 0.
+            const commit = xev.key.keycode == 0;
+            const was_composed = impl.composed.isSet(xev.key.keycode);
+            impl.composed.unset(xev.key.keycode);
+            if (xev.type == KeyRelease and was_composed) return;
             const was_held = impl.held.isSet(xev.key.keycode);
-            impl.held.setValue(xev.key.keycode, xev.type == KeyPress);
+            impl.held.setValue(xev.key.keycode, xev.type == KeyPress and !commit);
             if (xev.type == KeyPress and was_held and view.getHint(.ignore_key_repeat) == 1) return;
             var sym: KeySym = 0;
-            var buf: [8]u8 = @splat(0);
-            const win_key: Window = @intCast(xev.any.window);
-            const xic_opt = impl.xic_map.get(win_key);
+            var buf: [512]u8 = undefined;
             var n: usize = 0;
             var plain = xev.key;
             plain.state &= ~(ShiftMask | ControlMask);
             var plain_buf: [8]u8 = undefined;
             var plain_sym: KeySym = 0;
             _ = XLookupString(&plain, &plain_buf, plain_buf.len, &plain_sym, null);
-            if (xev.type == KeyRelease) {} else if (xic_opt) |xic| {
+            if (xev.type == KeyRelease) {} else if (impl.xic_map.get(@intCast(win_id))) |xic| {
                 var status: c_int = 0;
-                const nr = Xutf8LookupString(xic, &xev.key, &buf, @intCast(buf.len - 1), &sym, &status);
-                if (nr > 0 and (status == XLookupChars or status == XLookupBoth)) {
-                    n = @intCast(nr);
-                } else if (status == XLookupKeySym_x or status == XLookupBoth) {
-                    // sym already set, no chars
-                }
+                const nr = Xutf8LookupString(xic, &xev.key, &buf, buf.len, &sym, &status);
+                if (nr > 0 and (status == XLookupChars or status == XLookupBoth)) n = @intCast(nr);
             } else {
-                const n_lookup = XLookupString(&xev.key, &buf, @intCast(buf.len - 1), &sym, null);
-                if (n_lookup > 0) {
-                    // Transcode Latin-1 -> UTF-8
-                    const src: [8]u8 = buf;
-                    var out: usize = 0;
-                    var i: usize = 0;
-                    while (i < @as(usize, @intCast(n_lookup)) and out < buf.len - 1) : (i += 1) {
-                        const c = src[i];
-                        if (c < 0x80) {
-                            buf[out] = c;
-                            out += 1;
-                        } else {
-                            if (out + 2 > buf.len - 1) break;
-                            buf[out] = 0xC0 | (c >> 6);
-                            buf[out + 1] = 0x80 | (c & 0x3F);
-                            out += 2;
-                        }
-                    }
-                    n = out;
-                }
+                var latin1: [8]u8 = undefined;
+                const nr = XLookupString(&xev.key, &latin1, latin1.len, &sym, null);
+                for (latin1[0..@intCast(@max(nr, 0))]) |c| n += std.unicode.utf8Encode(c, buf[n..]) catch unreachable;
             }
             const key = keysymToKey(plain_sym);
             const t: f64 = @as(f64, @floatFromInt(xev.key.time)) / 1000.0;
@@ -943,19 +934,13 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
                     .keycode = xev.key.keycode,
                     .key = key,
                 } };
-                _ = common.dispatchEvent(view, &kev);
-                if (n > 0 and buf[0] >= 0x20 and buf[0] != 0x7F) {
-                    var str8: [8]u8 = @splat(0);
-                    @memcpy(str8[0..n], buf[0..n]);
-                    // Decode first codepoint for .character field
-                    const first_cp: u32 = blk: {
-                        if (buf[0] < 0x80) break :blk buf[0];
-                        if (n >= 2 and (buf[0] & 0xE0) == 0xC0)
-                            break :blk (@as(u32, buf[0] & 0x1F) << 6) | (buf[1] & 0x3F);
-                        if (n >= 3 and (buf[0] & 0xF0) == 0xE0)
-                            break :blk (@as(u32, buf[0] & 0x0F) << 12) | (@as(u32, buf[1] & 0x3F) << 6) | (buf[2] & 0x3F);
-                        break :blk buf[0];
-                    };
+                if (!commit) _ = common.dispatchEvent(view, &kev);
+                var chars = (std.unicode.Utf8View.init(buf[0..n]) catch return).iterator();
+                while (chars.nextCodepointSlice()) |c| {
+                    const character = std.unicode.utf8Decode(c) catch unreachable;
+                    if (character < 0x20 or character == 0x7F) continue;
+                    var string: [8]u8 = @splat(0);
+                    @memcpy(string[0..c.len], c);
                     const tev = root.Event{ .text = .{
                         .time = t,
                         .x = @floatFromInt(xev.key.x),
@@ -964,8 +949,8 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
                         .root_y = @floatFromInt(xev.key.y_root),
                         .state = mods,
                         .keycode = xev.key.keycode,
-                        .character = first_cp,
-                        .string = str8,
+                        .character = character,
+                        .string = string,
                     } };
                     _ = common.dispatchEvent(view, &tev);
                 }
@@ -1357,7 +1342,7 @@ fn loadCursor(display: *Display, win: Window, cursor: root.Cursor) void {
         break :blk XCreateFontCursor(display, shape);
     };
     _ = XDefineCursor(display, win, c);
-    if (xc == 0) _ = XFreeCursor(display, c);
+    _ = XFreeCursor(display, c);
 }
 
 // --- Backend functions ---
