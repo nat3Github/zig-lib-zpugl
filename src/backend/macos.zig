@@ -253,8 +253,8 @@ pub fn createView(view: *root.View) root.Status {
     const has_pos = pos.x != std.math.minInt(i16) and pos.y != std.math.minInt(i16);
     const rx: f64 = @floatFromInt(if (has_pos) pos.x else 0);
     const ry: f64 = @floatFromInt(if (has_pos) pos.y else 0);
-    const rw: f64 = @floatFromInt(if (size.width == 0) 800 else size.width);
-    const rh: f64 = @floatFromInt(if (size.height == 0) 600 else size.height);
+    const rw: f64 = @floatFromInt(size.width);
+    const rh: f64 = @floatFromInt(size.height);
     const native = zpugl_mac_create_view(view, view.parent, rx, ry, rw, rh, resizable, dark_frame, view_type, has_pos, view.graphics_backend == .metal or view.graphics_backend == .vulkan);
     if (native == 0) return .realize_failed;
     view.handle = @ptrFromInt(native);

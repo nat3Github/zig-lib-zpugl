@@ -694,6 +694,8 @@ pub const View = struct {
 
     pub fn realize(self: *View) !void {
         if (self.handle != null) return error.AlreadyRealized;
+        const size = self.getSizeHint(.default_size);
+        if (size.width == 0 or size.height == 0) return error.BadConfiguration;
         const s = backend.createView(self);
         if (s != .success) return error.RealizeFailed;
         errdefer {
@@ -740,7 +742,13 @@ pub const View = struct {
     }
 
     pub fn show(self: *View, command: ShowCommand) Status {
-        if (self.handle == null) return .bad_call;
+        if (self.handle == null) self.realize() catch |e| return switch (e) {
+            error.AlreadyRealized => unreachable,
+            error.BadConfiguration => .bad_configuration,
+            error.RealizeFailed => .realize_failed,
+            error.CreateContextFailed => .create_context_failed,
+            error.OutOfMemory => .no_memory,
+        };
         return backend.showView(self, command);
     }
 
@@ -1195,7 +1203,6 @@ test "unrealized views return bad_call" {
     const offer: DataOfferEvent = .{ .time = 0, .x = 0, .y = 0, .clipboard = .general };
     const rect: TextInputRect = .{ .x = 0, .y = 0, .width = 1, .height = 1 };
     const results = [_]Status{
-        view.show(.passive),
         view.hide(),
         view.setSize(10, 10),
         view.setPosition(1, 1),
@@ -1216,6 +1223,9 @@ test "unrealized views return bad_call" {
         view.rejectOffer(&offer, 0, 0, 0, 0),
     };
     for (results) |s| try std.testing.expectEqual(Status.bad_call, s);
+    _ = view.setSizeHint(.default_size, 0, 10);
+    try std.testing.expectError(error.BadConfiguration, view.realize());
+    try std.testing.expectEqual(Status.bad_configuration, view.show(.passive));
     try std.testing.expect(!view.hasFocus());
     try std.testing.expectEqual(Status.failure, view.setSizeHint(.current_size, 10, 10));
     try std.testing.expectEqual(Area{ .width = 0, .height = 0 }, view.getSizeHint(.current_size));

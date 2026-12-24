@@ -1462,8 +1462,8 @@ pub fn createView(view: *root.View) root.Status {
 
     const sz = view.size_hints[@backingInt(root.SizeHint.default_size)];
     const pos = view.pos_hints[@backingInt(root.PositionHint.default_position)];
-    const w: c_uint = if (sz.width == 0) 800 else sz.width;
-    const h: c_uint = if (sz.height == 0) 600 else sz.height;
+    const w: c_uint = sz.width;
+    const h: c_uint = sz.height;
     const placed = view.parent != 0 or onScreen(display, screen, pos, w, h);
     const x: c_int = if (placed and pos.x != std.math.minInt(i16)) pos.x else 0;
     const y: c_int = if (placed and pos.y != std.math.minInt(i16)) pos.y else 0;
