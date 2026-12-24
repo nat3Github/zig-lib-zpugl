@@ -295,6 +295,7 @@ pub extern "user32" fn EndPaint(hWnd: HWND, lpPaint: *anyopaque) callconv(.winap
 pub extern "user32" fn ValidateRect(hWnd: HWND, lpRect: ?*const RECT) callconv(.winapi) BOOL;
 pub extern "user32" fn DefWindowProcW(hWnd: HWND, uMsg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT;
 pub extern "user32" fn PostQuitMessage(nExitCode: c_int) callconv(.winapi) void;
+pub extern "kernel32" fn GetTickCount() callconv(.winapi) DWORD;
 pub extern "user32" fn PeekMessageW(lpMsg: *MSG, hWnd: HWND, wMsgFilterMin: UINT, wMsgFilterMax: UINT, wRemoveMsg: UINT) callconv(.winapi) BOOL;
 pub extern "user32" fn MapVirtualKeyW(code: UINT, map_type: UINT) callconv(.winapi) UINT;
 pub extern "user32" fn ToUnicode(vk: UINT, scan: UINT, state: *const [256]u8, buf: [*]u16, len: c_int, flags: UINT) callconv(.winapi) c_int;
@@ -1226,24 +1227,28 @@ pub fn getTime(world: *root.World) f64 {
     return @as(f64, @floatFromInt(qpc)) / freq;
 }
 
-pub fn update(world: *root.World, timeout: f64) root.Status {
-    if (world.type == .module) return .success;
+/// Dispatches the queue up to the first message newer than the call, like pugl's puglDispatchViewEvents: Windows
+/// creates WM_TIMER on demand, a timer whose handler outlasts its period would keep the loop running forever.
+/// False when it stopped there; the rest stays queued and a wait would not wake up for it.
+fn drainMessages() bool {
+    const start = GetTickCount();
     var msg: MSG = undefined;
-    // Drain all pending messages
     while (PeekMessageW(&msg, null, 0, 0, PM_REMOVE) != 0) {
         _ = TranslateMessage(&msg);
         _ = DispatchMessageW(&msg);
+        if (@as(i32, @bitCast(msg.time -% start)) > 0) return false;
     }
-    if (timeout == 0) return .success;
+    return true;
+}
+
+pub fn update(world: *root.World, timeout: f64) root.Status {
+    if (world.type == .module) return .success;
+    if (!drainMessages() or timeout == 0) return .success;
 
     // Wait for messages with timeout
     const ms: DWORD = if (timeout < 0) INFINITE else @intCast(@min(@as(i64, @intFromFloat(timeout * 1000)), std.math.maxInt(i32)));
     _ = MsgWaitForMultipleObjects(0, null, 0, ms, QS_ALLINPUT);
-
-    while (PeekMessageW(&msg, null, 0, 0, PM_REMOVE) != 0) {
-        _ = TranslateMessage(&msg);
-        _ = DispatchMessageW(&msg);
-    }
+    _ = drainMessages();
     return .success;
 }
 
