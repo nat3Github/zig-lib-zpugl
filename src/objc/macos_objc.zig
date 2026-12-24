@@ -35,7 +35,7 @@ const NSTerminateCancel: NSUInteger = 0;
 
 const NSTrackingMouseEnteredAndExited: NSUInteger = 0x01;
 const NSTrackingMouseMoved: NSUInteger = 0x02;
-const NSTrackingActiveInKeyWindow: NSUInteger = 0x20;
+const NSTrackingActiveAlways: NSUInteger = 0x80;
 const NSTrackingInVisibleRect: NSUInteger = 0x200;
 
 const NSEventModifierFlagCapsLock: NSUInteger = 1 << 16;
@@ -579,10 +579,18 @@ fn crossImpl(self: c.id, event: c.id, entered: bool) void {
 }
 
 fn impMouseEntered(self: c.id, _: c.SEL, ev: c.id) callconv(.c) void {
+    wordIvar(self, "tracked").* = 1;
+    nsCursor(wordIvar(self, "cursor").*).msgSend(void, "set", .{});
     crossImpl(self, ev, true);
 }
 fn impMouseExited(self: c.id, _: c.SEL, ev: c.id) callconv(.c) void {
+    wordIvar(self, "tracked").* = 0;
+    nsCursor(0).msgSend(void, "set", .{});
     crossImpl(self, ev, false);
+}
+
+fn impCursorUpdate(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
+    nsCursor(wordIvar(self, "cursor").*).msgSend(void, "set", .{});
 }
 
 fn inKeyWindow(view: c.id) bool {
@@ -964,6 +972,8 @@ fn ensureViewClass() objc.Class {
     _ = cls.addIvar("pendingStyle");
     _ = cls.addIvar("focused");
     _ = cls.addIvar("clientSource");
+    _ = cls.addIvar("cursor");
+    _ = cls.addIvar("tracked");
     std.debug.assert(cls.addMethod("acceptsFirstResponder", impAcceptsFirstResponder));
     std.debug.assert(cls.addMethod("isFlipped", impIsFlipped));
     std.debug.assert(cls.addMethod("windowShouldClose:", impWindowShouldClose));
@@ -1005,6 +1015,7 @@ fn ensureViewClass() objc.Class {
     std.debug.assert(cls.addMethod("acceptsFirstMouse:", impAcceptsFirstMouse));
     std.debug.assert(cls.addMethod("mouseEntered:", impMouseEntered));
     std.debug.assert(cls.addMethod("mouseExited:", impMouseExited));
+    std.debug.assert(cls.addMethod("cursorUpdate:", impCursorUpdate));
     std.debug.assert(cls.addMethod("becomeFirstResponder", impBecomeFirstResponder));
     std.debug.assert(cls.addMethod("resignFirstResponder", impResignFirstResponder));
     // NSDraggingDestination
@@ -1156,7 +1167,7 @@ fn addTrackingArea(view: objc.Object) void {
         .msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{
         bounds,
-        NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect,
+        NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect,
         view,
         @as(c.id, null),
     });
@@ -1446,24 +1457,29 @@ fn extendedCursor(sel_name: [:0]const u8) ?objc.Object {
     return null;
 }
 
-export fn zpugl_mac_set_cursor(_: usize, cursor_type: u32) void {
+fn nsCursor(cursor_type: usize) objc.Object {
+    const NSCursor = nsClass("NSCursor");
+    return switch (cursor_type) {
+        1 => NSCursor.msgSend(objc.Object, "IBeamCursor", .{}),
+        2 => NSCursor.msgSend(objc.Object, "crosshairCursor", .{}),
+        3 => NSCursor.msgSend(objc.Object, "pointingHandCursor", .{}),
+        4 => NSCursor.msgSend(objc.Object, "operationNotAllowedCursor", .{}),
+        5 => NSCursor.msgSend(objc.Object, "resizeLeftRightCursor", .{}),
+        6 => NSCursor.msgSend(objc.Object, "resizeUpDownCursor", .{}),
+        7 => extendedCursor("_windowResizeNorthWestSouthEastCursor") orelse nsCursor(0),
+        8 => extendedCursor("_windowResizeNorthEastSouthWestCursor") orelse nsCursor(0),
+        9 => NSCursor.msgSend(objc.Object, "closedHandCursor", .{}),
+        else => NSCursor.msgSend(objc.Object, "arrowCursor", .{}),
+    };
+}
+
+/// The view shows its cursor while the pointer is inside, another view under the pointer keeps its own.
+export fn zpugl_mac_set_cursor(native: usize, cursor_type: u32) void {
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
-    const NSCursor = nsClass("NSCursor");
-    var cursor: objc.Object = undefined;
-    switch (cursor_type) {
-        1 => cursor = NSCursor.msgSend(objc.Object, "IBeamCursor", .{}),
-        2 => cursor = NSCursor.msgSend(objc.Object, "crosshairCursor", .{}),
-        3 => cursor = NSCursor.msgSend(objc.Object, "pointingHandCursor", .{}),
-        4 => cursor = NSCursor.msgSend(objc.Object, "operationNotAllowedCursor", .{}),
-        5 => cursor = NSCursor.msgSend(objc.Object, "resizeLeftRightCursor", .{}),
-        6 => cursor = NSCursor.msgSend(objc.Object, "resizeUpDownCursor", .{}),
-        7 => cursor = extendedCursor("_windowResizeNorthWestSouthEastCursor") orelse NSCursor.msgSend(objc.Object, "arrowCursor", .{}),
-        8 => cursor = extendedCursor("_windowResizeNorthEastSouthWestCursor") orelse NSCursor.msgSend(objc.Object, "arrowCursor", .{}),
-        9 => cursor = NSCursor.msgSend(objc.Object, "closedHandCursor", .{}),
-        else => cursor = NSCursor.msgSend(objc.Object, "arrowCursor", .{}),
-    }
-    cursor.msgSend(void, "set", .{});
+    const view: c.id = @ptrFromInt(native);
+    wordIvar(view, "cursor").* = cursor_type;
+    if (wordIvar(view, "tracked").* != 0) nsCursor(cursor_type).msgSend(void, "set", .{});
 }
 
 export fn zpugl_mac_obscure_view(native: usize) void {
