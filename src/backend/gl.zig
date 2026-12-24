@@ -317,6 +317,9 @@ const GlxCtx = struct {
     display: *x11.Display,
     ctx: x11.GLXContext,
     drawable: x11.GLXDrawable,
+    view: *root.View,
+    /// Size of the window when Mesa's software renderer last read it, null after a swap. It reads it again only then.
+    size: ?root.Area = null,
 };
 
 fn x11_gl_create(view: *root.View, major: i32, minor: i32, profile: i32, double_buf: bool) usize {
@@ -387,7 +390,7 @@ fn x11_gl_create(view: *root.View, major: i32, minor: i32, profile: i32, double_
         x11_mod.glXDestroyContext(display, ctx);
         return 0;
     };
-    glx.* = .{ .display = display, .ctx = ctx, .drawable = win_id };
+    glx.* = .{ .display = display, .ctx = ctx, .drawable = win_id, .view = view };
     return @intFromPtr(glx);
 }
 
@@ -424,7 +427,7 @@ fn x11_gl_create_legacy(view: *root.View, display: *x11.Display, screen: c_int, 
         x11_mod.glXDestroyContext(display, ctx);
         return 0;
     };
-    glx.* = .{ .display = display, .ctx = ctx, .drawable = win_id };
+    glx.* = .{ .display = display, .ctx = ctx, .drawable = win_id, .view = view };
     return @intFromPtr(glx);
 }
 
@@ -453,12 +456,18 @@ fn x11_gl_enter(ctx_ptr: usize) void {
     const x11_mod = @import("x11.zig");
     const glx: *GlxCtx = @ptrFromInt(ctx_ptr);
     _ = x11_mod.glXMakeCurrent(glx.display, glx.drawable, glx.ctx);
+    const size = glx.view.getSizeHint(.current_size);
+    if (glx.size) |old| if (!std.meta.eql(old, size)) x11_mod.glXSwapBuffers(glx.display, glx.drawable);
+    glx.size = size;
 }
 
 fn x11_gl_leave(ctx_ptr: usize, swap: bool) void {
     if (builtin.os.tag != .linux or is_android) return;
     const x11_mod = @import("x11.zig");
     const glx: *GlxCtx = @ptrFromInt(ctx_ptr);
-    if (swap) x11_mod.glXSwapBuffers(glx.display, glx.drawable);
+    if (swap) {
+        x11_mod.glXSwapBuffers(glx.display, glx.drawable);
+        glx.size = null;
+    }
     _ = x11_mod.glXMakeCurrent(glx.display, 0, null);
 }
