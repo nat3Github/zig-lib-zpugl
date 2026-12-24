@@ -291,7 +291,7 @@ fn win32_gl_swap_interval(ctx_ptr: usize, interval: i32) void {
     if (!win32_gl_enter(ctx_ptr)) return;
     defer win32_gl_leave(ctx_ptr, false);
     const proc = win32.wglGetProcAddress("wglSwapIntervalEXT") orelse return;
-    _ = @as(*const fn (c_int) callconv(.winapi) win32.BOOL, @ptrCast(proc))(interval);
+    _ = @as(*const fn (c_int) callconv(.winapi) win32.BOOL, @ptrCast(@alignCast(proc)))(interval);
 }
 
 fn win32_gl_enter(ctx_ptr: usize) bool {
@@ -359,7 +359,7 @@ fn x11_gl_create(view: *root.View, major: i32, minor: i32, profile: i32, double_
     const glx_ctx: ?x11_mod.GLXContext = blk: {
         if (major > 0) {
             const proc = x11_mod.glXGetProcAddress("glXCreateContextAttribsARB") orelse break :blk null;
-            const fn_ptr: x11_mod.PFNGLXCREATECONTEXTATTRIBSARBPROC = @ptrCast(proc);
+            const fn_ptr: x11_mod.PFNGLXCREATECONTEXTATTRIBSARBPROC = @ptrCast(@alignCast(proc));
             const profile_bit: c_int = if (profile == @backingInt(root.ViewHintValue.opengl_core_profile))
                 x11_mod.GLX_CONTEXT_CORE_PROFILE_BIT_ARB
             else
@@ -448,7 +448,7 @@ fn x11_gl_swap_interval(ctx_ptr: usize, interval: i32) void {
     const proc = x11.glXGetProcAddress("glXSwapIntervalEXT") orelse return;
     x11_gl_enter(ctx_ptr);
     defer x11_gl_leave(ctx_ptr, false);
-    @as(*const fn (*x11.Display, x11.GLXDrawable, c_int) callconv(.c) void, @ptrCast(proc))(glx.display, glx.drawable, interval);
+    @as(*const fn (*x11.Display, x11.GLXDrawable, c_int) callconv(.c) void, @ptrCast(@alignCast(proc)))(glx.display, glx.drawable, interval);
 }
 
 fn x11_gl_enter(ctx_ptr: usize) void {
