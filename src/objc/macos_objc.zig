@@ -69,7 +69,7 @@ extern fn zpugl_on_client(view_ptr: *anyopaque, data1: usize, data2: usize) void
 extern fn zpugl_on_loop_enter(view_ptr: *anyopaque) void;
 extern fn zpugl_on_loop_leave(view_ptr: *anyopaque) void;
 extern fn zpugl_on_resizing(view_ptr: *anyopaque, resizing: bool) void;
-extern fn zpugl_on_constrain(view_ptr: *anyopaque, size: *[2]f64) void;
+extern fn zpugl_on_constrain(view_ptr: *anyopaque, size: *[2]f64, keep_height: bool) void;
 
 // Mirror of root.ViewStyleFlags layout (must match exactly).
 const ViewStyleFlags = packed struct(u32) {
@@ -343,13 +343,20 @@ fn impWindowWillStartLiveResize(self: c.id, _: c.SEL, _: c.id) callconv(.c) void
     sendConfigure(self, false);
 }
 
+/// AppKit also asks when it fits a window on the screen. setSize then gets that size, elsewhere the aspect makes the
+/// window no higher than proposed, only a drag may.
 fn impWindowWillResize(self: c.id, _: c.SEL, sender: c.id, frame_size: NSSize) callconv(.c) NSSize {
     const p = ivarPtr(self) orelse return frame_size;
+    if (wordIvar(self, "settingSize").* != 0) return frame_size;
     const win = objFromId(sender);
     const frame = win.msgSend(NSRect, "frame", .{});
     const content = win.msgSend(NSRect, "contentRectForFrameRect:", .{NSRect{ .origin = frame.origin, .size = frame_size }});
     var size: [2]f64 = .{ content.size.width, content.size.height };
-    zpugl_on_constrain(p, &size);
+    zpugl_on_constrain(p, &size, false);
+    if (size[1] > content.size.height and !win.msgSend(bool, "inLiveResize", .{})) {
+        size = .{ content.size.width, content.size.height };
+        zpugl_on_constrain(p, &size, true);
+    }
     const out = win.msgSend(NSRect, "frameRectForContentRect:", .{NSRect{ .origin = content.origin, .size = .{ .width = @round(size[0]), .height = @round(size[1]) } }});
     return out.size;
 }
@@ -988,6 +995,7 @@ fn ensureViewClass() objc.Class {
     _ = cls.addIvar("tracked");
     _ = cls.addIvar("exposeMissed");
     _ = cls.addIvar("menuKey");
+    _ = cls.addIvar("settingSize");
     std.debug.assert(cls.addMethod("acceptsFirstResponder", impAcceptsFirstResponder));
     std.debug.assert(cls.addMethod("isFlipped", impIsFlipped));
     std.debug.assert(cls.addMethod("windowShouldClose:", impWindowShouldClose));
@@ -1392,7 +1400,11 @@ export fn zpugl_mac_set_size(native: usize, w: u32, h: u32) void {
     const size: NSSize = .{ .width = @floatFromInt(w), .height = @floatFromInt(h) };
     const win = viewWindow(native);
     if (win) |wo| if (wo.msgSend(c.id, "contentView", .{}) == view.value) {
+        const setting = wordIvar(view.value, "settingSize");
+        setting.* = 1;
+        view.msgSend(objc.Object, "retain", .{}).msgSend(void, "autorelease", .{});
         wo.msgSend(void, "setContentSize:", .{size});
+        setting.* = 0;
         return;
     };
     const sv_id = view.msgSend(c.id, "superview", .{}) orelse return;

@@ -172,9 +172,9 @@ export fn zpugl_on_resizing(view_ptr: *anyopaque, resizing: bool) void {
     view.style.resizing = resizing;
 }
 
-export fn zpugl_on_constrain(view_ptr: *anyopaque, size: *[2]f64) void {
+export fn zpugl_on_constrain(view_ptr: *anyopaque, size: *[2]f64, keep_height: bool) void {
     const view: *root.View = @ptrCast(@alignCast(view_ptr));
-    size.* = root.common.constrainSize(view, size[0], size[1], false);
+    size.* = root.common.constrainSize(view, size[0], size[1], keep_height);
 }
 
 export fn zpugl_on_loop_leave(view_ptr: *anyopaque) void {
