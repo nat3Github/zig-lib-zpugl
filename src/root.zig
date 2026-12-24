@@ -90,6 +90,7 @@ pub const ConfigureEvent = struct {
     y: Coord,
     width: Span,
     height: Span,
+    scale: f64 = 1,
     style: ViewStyleFlags,
     insets: Insets = .{},
 };
@@ -1081,9 +1082,11 @@ pub const common = struct {
     pub fn dispatchEvent(view: *View, event: *const Event) Status {
         if (event.* == .configure) {
             const style = currentStyle(view);
-            if (@as(u32, @bitCast(style)) != @as(u32, @bitCast(event.configure.style))) {
+            const scale = view.getScaleFactor();
+            if (@as(u32, @bitCast(style)) != @as(u32, @bitCast(event.configure.style)) or scale != event.configure.scale) {
                 var ev = event.configure;
                 ev.style = style;
+                ev.scale = scale;
                 return dispatchEvent(view, &.{ .configure = ev });
             }
             const occluded = view.isOccluded();

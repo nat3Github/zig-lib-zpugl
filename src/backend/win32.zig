@@ -104,6 +104,8 @@ const WM_PAINT = 0x000F;
 const WM_CLOSE = 0x0010;
 const WM_ENTERSIZEMOVE = 0x0231;
 const WM_EXITSIZEMOVE = 0x0232;
+const WM_DPICHANGED = 0x02E0;
+const WM_DPICHANGED_AFTERPARENT = 0x02E3;
 const WM_SETFOCUS = 0x0007;
 const WM_KILLFOCUS = 0x0008;
 const WM_KEYDOWN = 0x0100;
@@ -319,6 +321,7 @@ pub extern "shell32" fn ShellExecuteW(hwnd: HWND, op: ?[*:0]const u16, file: [*:
 pub extern "user32" fn SetTimer(hWnd: HWND, nIDEvent: UINT_PTR, uElapse: UINT, lpTimerFunc: ?*anyopaque) callconv(.winapi) UINT_PTR;
 pub extern "user32" fn KillTimer(hWnd: HWND, uIDEvent: UINT_PTR) callconv(.winapi) BOOL;
 pub extern "user32" fn GetDpiForWindow(hwnd: HWND) callconv(.winapi) UINT;
+pub extern "user32" fn GetDpiForSystem() callconv(.winapi) UINT;
 pub extern "user32" fn TrackMouseEvent(lpEventTrack: *anyopaque) callconv(.winapi) BOOL;
 pub extern "user32" fn GetCursorPos(lpPoint: *POINT) callconv(.winapi) BOOL;
 pub extern "user32" fn ScreenToClient(hWnd: HWND, lpPoint: *POINT) callconv(.winapi) BOOL;
@@ -916,6 +919,15 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
             configure(view, rc.right - rc.left, rc.bottom - rc.top);
             return 0;
         },
+        WM_DPICHANGED, WM_DPICHANGED_AFTERPARENT => {
+            if (msg == WM_DPICHANGED) {
+                const r: *const RECT = @ptrFromInt(@as(usize, @bitCast(lParam)));
+                _ = SetWindowPos(hwnd, null, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER);
+            }
+            common.reconfigure(view);
+            _ = InvalidateRect(hwnd, null, 0);
+            return 0;
+        },
         WM_SHOWWINDOW => {
             common.dispatchStyle(view, wParam != 0, view.style.hidden);
             return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -1409,8 +1421,8 @@ pub fn applySizeHints(view: *root.View) root.Status {
 }
 
 pub fn getScaleFactor(view: *root.View) f64 {
-    const hwnd = view.handle orelse return 1.0;
-    const dpi = GetDpiForWindow(hwnd);
+    const hwnd: HWND = view.handle orelse @ptrFromInt(view.parent);
+    const dpi = if (hwnd == null) GetDpiForSystem() else GetDpiForWindow(hwnd);
     if (dpi == 0) return 1.0;
     return @as(f64, @floatFromInt(dpi)) / 96.0;
 }
