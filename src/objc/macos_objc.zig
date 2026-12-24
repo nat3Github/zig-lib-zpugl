@@ -466,11 +466,10 @@ fn pointerPoint(self: c.id) NSPoint {
     return objFromId(self).msgSend(NSPoint, "convertPoint:fromView:", .{ objFromId(win).msgSend(NSPoint, "mouseLocationOutsideOfEventStream", .{}), @as(c.id, null) });
 }
 
-fn keyFromEvent(ev: objc.Object) struct { key: u32, ch: u32, has_text: bool, utf8: [*:0]const u8 } {
+fn keyFromEvent(ev: objc.Object) struct { key: u32, has_text: bool, utf8: [*:0]const u8 } {
     const chars_ig = ev.msgSend(c.id, "charactersIgnoringModifiers", .{});
     const keycode = ev.msgSend(u16, "keyCode", .{});
     var k: u32 = 0;
-    var ch: u32 = 0;
     if (chars_ig) |ig| {
         const ig_obj: objc.Object = .{ .value = ig };
         const len = ig_obj.msgSend(NSUInteger, "length", .{});
@@ -478,7 +477,6 @@ fn keyFromEvent(ev: objc.Object) struct { key: u32, ch: u32, has_text: bool, utf
             var u = ig_obj.msgSend(u16, "characterAtIndex:", .{@as(NSUInteger, 0)});
             // Pugl contract: key is unmodified keysym, ASCII letters lowercased.
             if (u >= 'A' and u <= 'Z') u += 0x20;
-            ch = u;
             k = switch (keycode) {
                 0x7A => 0xE000,
                 0x78 => 0xE001,
@@ -521,7 +519,7 @@ fn keyFromEvent(ev: objc.Object) struct { key: u32, ch: u32, has_text: bool, utf
             has_text = true;
         }
     }
-    return .{ .key = k, .ch = ch, .has_text = has_text, .utf8 = utf8 };
+    return .{ .key = k, .has_text = has_text, .utf8 = utf8 };
 }
 
 fn impKeyDown(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
@@ -534,14 +532,61 @@ fn impKeyDown(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     wordIvar(self, "menuKey").* = 0;
     if (zpugl_ignores_repeat(zp) and ev.msgSend(bool, "isARepeat", .{})) return;
     const p = eventPoint(self, ev);
+    const composed = composedKey(keycode);
+    wordIvar(self, composed.name).* &= ~composed.bit;
+    if (textContext(self)) |ctx| {
+        const view = objFromId(self).retain();
+        defer view.release();
+        const composing = impHasMarkedText(self, undefined);
+        const input = handleKey(self, ctx, ev);
+        defer input.text.release();
+        const text = input.text.msgSend(?[*:0]const u8, "UTF8String", .{}) orelse "";
+        if (composing) sendText(self, time, p, keycode, text, flags);
+        if (input.command or if (composing) !input.handled else text[0] != 0 or !impHasMarkedText(self, undefined)) {
+            zpugl_on_key(ivarPtr(self) orelse return, true, time, p.x, p.y, keycode, k.key, modsFromFlags(flags));
+        } else wordIvar(self, composed.name).* |= composed.bit;
+        if (!composing) sendText(self, time, p, keycode, text, flags);
+        return;
+    }
     zpugl_on_key(zp, true, time, p.x, p.y, keycode, k.key, modsFromFlags(flags));
-    const ctx_id = c.object_getIvar(self, c.object_getInstanceVariable(self, "textInputContext", null));
-    if (ctx_id != null) {
-        _ = (objc.Object{ .value = ctx_id }).msgSend(bool, "handleEvent:", .{ev});
+    if (textContext(self)) |ctx| {
+        _ = ctx.msgSend(bool, "handleEvent:", .{ev});
         return;
     }
     const command = flags & NSEventModifierFlagCommand != 0 or (flags & NSEventModifierFlagControl != 0 and flags & NSEventModifierFlagOption == 0);
-    if (k.has_text and !command) zpugl_on_text(zp, time, p.x, p.y, keycode, k.ch, k.utf8, modsFromFlags(flags));
+    if (k.has_text and !command) sendText(self, time, p, keycode, k.utf8, flags);
+}
+
+inline fn textContext(view: c.id) ?objc.Object {
+    return objFromId(c.object_getIvar(view, c.object_getInstanceVariable(view, "textInputContext", null)) orelse return null);
+}
+
+/// The keys whose press went to the input method, their release goes there too.
+fn composedKey(keycode: u16) struct { name: [:0]const u8, bit: usize } {
+    return .{ .name = if (keycode & 64 == 0) "composedLow" else "composedHigh", .bit = @as(usize, 1) << @as(u6, @truncate(keycode)) };
+}
+
+/// Hands a key to the input method. Collects the text it inserts and whether it asks for a command, the events follow
+/// afterwards because only then it is known whether the key belongs to a composition.
+fn handleKey(self: c.id, ctx: objc.Object, ev: objc.Object) struct { text: objc.Object, command: bool, handled: bool } {
+    const text = nsClass("NSMutableString").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "init", .{});
+    const context = ctx.retain();
+    defer context.release();
+    setIvar(self, "keyText", text.value);
+    defer setIvar(self, "keyText", null);
+    wordIvar(self, "keyCommand").* = 0;
+    const handled = context.msgSend(bool, "handleEvent:", .{ev});
+    return .{ .text = text, .command = wordIvar(self, "keyCommand").* != 0, .handled = handled };
+}
+
+/// One text event per character, TextEvent.string holds 8 bytes.
+fn sendText(self: c.id, time: f64, p: NSPoint, keycode: u16, utf8: [*:0]const u8, flags: NSUInteger) void {
+    var it = (std.unicode.Utf8View.init(std.mem.span(utf8)) catch return).iterator();
+    while (it.nextCodepointSlice()) |char| {
+        var buf: [5]u8 = @splat(0);
+        @memcpy(buf[0..char.len], char);
+        zpugl_on_text(ivarPtr(self) orelse return, time, p.x, p.y, keycode, std.unicode.utf8Decode(char) catch unreachable, buf[0..4 :0], modsFromFlags(flags));
+    }
 }
 
 fn impKeyUp(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
@@ -549,6 +594,12 @@ fn impKeyUp(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     const time = ev.msgSend(NSTimeInterval, "timestamp", .{});
     const flags = ev.msgSend(NSUInteger, "modifierFlags", .{});
     const keycode = ev.msgSend(u16, "keyCode", .{});
+    const composed = composedKey(keycode);
+    const pressed = wordIvar(self, composed.name);
+    if (pressed.* & composed.bit != 0) {
+        pressed.* &= ~composed.bit;
+        return;
+    }
     const k = keyFromEvent(ev);
     const p = eventPoint(self, ev);
     const menu_key = wordIvar(self, "menuKey").*;
@@ -894,7 +945,9 @@ fn impFirstRectForCharacterRange(self: c.id, _: c.SEL, _: NSRange, _: ?*NSRange)
     return local;
 }
 
-fn impDoCommandBySelector(_: c.id, _: c.SEL, _: c.SEL) callconv(.c) void {}
+fn impDoCommandBySelector(self: c.id, _: c.SEL, _: c.SEL) callconv(.c) void {
+    wordIvar(self, "keyCommand").* = 1;
+}
 
 fn impInsertText(self: c.id, _: c.SEL, string: c.id, _: NSRange) callconv(.c) void {
     if (string == null) return;
@@ -902,9 +955,10 @@ fn impInsertText(self: c.id, _: c.SEL, string: c.id, _: NSRange) callconv(.c) vo
     const so: objc.Object = .{ .value = string };
     const is_attr = so.msgSend(bool, "isKindOfClass:", .{NSAttributedString});
     const ns_str = if (is_attr) so.msgSend(objc.Object, "string", .{}) else so;
-    const utf8 = ns_str.msgSend([*:0]const u8, "UTF8String", .{});
-    const length = ns_str.msgSend(NSUInteger, "length", .{});
-    if (length == 0) return;
+    if (ns_str.msgSend(NSUInteger, "length", .{}) == 0) return;
+    impUnmarkText(self, undefined);
+    if (c.object_getIvar(self, c.object_getInstanceVariable(self, "keyText", null))) |text| return objFromId(text).msgSend(void, "appendString:", .{ns_str});
+    const utf8 = ns_str.msgSend(?[*:0]const u8, "UTF8String", .{}) orelse return;
 
     const app = nsApp();
     const cur_event = app.msgSend(c.id, "currentEvent", .{});
@@ -918,12 +972,7 @@ fn impInsertText(self: c.id, _: c.SEL, string: c.id, _: NSRange) callconv(.c) vo
         const t = eo.msgSend(NSUInteger, "type", .{});
         if (t == NSEventTypeKeyDown or t == NSEventTypeKeyUp) keycode = eo.msgSend(u16, "keyCode", .{});
     }
-    const ch0 = ns_str.msgSend(u16, "characterAtIndex:", .{@as(NSUInteger, 0)});
-    impUnmarkText(self, undefined);
-    if (ivarPtr(self)) |p| {
-        const at = pointerPoint(self);
-        zpugl_on_text(p, time, at.x, at.y, keycode, ch0, utf8, modsFromFlags(flags));
-    }
+    sendText(self, time, pointerPoint(self), keycode, utf8, flags);
 }
 
 /// The menu takes the keyDown of its shortcut. Press and release are sent here, impKeyUp drops the keyUp that follows.
@@ -996,6 +1045,10 @@ fn ensureViewClass() objc.Class {
     _ = cls.addIvar("exposeMissed");
     _ = cls.addIvar("menuKey");
     _ = cls.addIvar("settingSize");
+    _ = cls.addIvar("composedLow");
+    _ = cls.addIvar("composedHigh");
+    _ = cls.addIvar("keyText");
+    _ = cls.addIvar("keyCommand");
     std.debug.assert(cls.addMethod("acceptsFirstResponder", impAcceptsFirstResponder));
     std.debug.assert(cls.addMethod("isFlipped", impIsFlipped));
     std.debug.assert(cls.addMethod("windowShouldClose:", impWindowShouldClose));
