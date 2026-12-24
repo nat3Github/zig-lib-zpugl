@@ -1429,7 +1429,7 @@ pub fn update(world: *root.World, timeout: f64) root.Status {
     // Dispatch FD watcher callbacks for ready FDs
     var i: usize = 1;
     while (i < nfds) : (i += 1) {
-        if ((pfd_storage[i].revents & std.posix.POLL.IN) != 0) {
+        if (pfd_storage[i].revents != 0) {
             const fd = pfd_storage[i].fd;
             for (impl.fd_watchers.items) |w| {
                 if (w.fd == fd) {
