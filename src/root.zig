@@ -500,6 +500,7 @@ pub const World = struct {
     view_map: ViewMap = .empty,
     type: WorldType,
     flags: WorldFlags = .{},
+    updating: bool = false,
     exposing: bool = false,
     strings: [string_hint_count]?[]u8 = @splat(null),
 
@@ -560,7 +561,12 @@ pub const World = struct {
     /// application that calls Objective-C APIs itself outside its event
     /// handlers wraps those calls in its own pool
     /// (`objc_autoreleasePoolPush`/`objc_autoreleasePoolPop`).
+    /// Returns `bad_call` from an event handler that runs inside an update of
+    /// the same world, and during every expose.
     pub fn update(self: *World, timeout: f64) Status {
+        if (self.updating or self.exposing) return .bad_call;
+        self.updating = true;
+        defer self.updating = false;
         return backend.update(self, timeout);
     }
 
@@ -618,6 +624,7 @@ pub const View = struct {
     last_configure: ConfigureEvent = .{ .x = 0, .y = 0, .width = 0, .height = 0, .style = .{} },
     last_occluded: bool = false,
     configured: bool = false,
+    configuring: bool = false,
     occluded: bool = false,
     visible: bool = false,
     gl_context: usize = 0,
@@ -786,6 +793,7 @@ pub const View = struct {
     }
 
     pub fn setSizeHint(self: *View, hint: SizeHint, width: u32, height: u32) Status {
+        if (self.configuring or self.world.exposing) return .bad_call;
         if (width == 0 or height == 0 or width > std.math.maxInt(i16) or height > std.math.maxInt(i16)) return .bad_parameter;
         if (hint == .current_size) return if (self.handle == null) .failure else backend.setViewSize(self, width, height);
         self.size_hints[@backingInt(hint)] = .{ .width = @intCast(width), .height = @intCast(height) };
@@ -804,6 +812,7 @@ pub const View = struct {
     }
 
     pub fn setPositionHint(self: *View, hint: PositionHint, x: i32, y: i32) Status {
+        if (self.configuring or self.world.exposing) return .bad_call;
         if (x <= std.math.minInt(i16) or x > std.math.maxInt(i16) or y <= std.math.minInt(i16) or y > std.math.maxInt(i16)) return .bad_parameter;
         if (hint == .current_position) return if (self.handle == null) .failure else backend.setViewPosition(self, x, y);
         self.pos_hints[@backingInt(hint)] = .{ .x = @intCast(x), .y = @intCast(y) };
@@ -1114,7 +1123,12 @@ pub const common = struct {
             defer if (t == .expose) {
                 world.exposing = was_exposing;
             };
-            const needs_enter = (t == .expose or t == .configure or t == .update);
+            const was_configuring = view.configuring;
+            if (t == .configure) view.configuring = true;
+            defer if (t == .configure) {
+                view.configuring = was_configuring;
+            };
+            const needs_enter = (t == .realize or t == .unrealize or t == .expose);
             if (needs_enter and view.graphics_backend != .stub and view.gl_context != 0) {
                 const gb: ?GraphicsBackend = switch (view.graphics_backend) {
                     .gl => gl.get_backend(),
