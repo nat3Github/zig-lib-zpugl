@@ -42,6 +42,15 @@ const NSEventModifierFlagControl: NSUInteger = 1 << 18;
 const NSEventModifierFlagOption: NSUInteger = 1 << 19;
 const NSEventModifierFlagCommand: NSUInteger = 1 << 20;
 
+const NX_DEVICELCTLKEYMASK: NSUInteger = 0x1;
+const NX_DEVICELSHIFTKEYMASK: NSUInteger = 0x2;
+const NX_DEVICERSHIFTKEYMASK: NSUInteger = 0x4;
+const NX_DEVICELCMDKEYMASK: NSUInteger = 0x8;
+const NX_DEVICERCMDKEYMASK: NSUInteger = 0x10;
+const NX_DEVICELALTKEYMASK: NSUInteger = 0x20;
+const NX_DEVICERALTKEYMASK: NSUInteger = 0x40;
+const NX_DEVICERCTLKEYMASK: NSUInteger = 0x2000;
+
 const NSFloatingWindowLevel: NSInteger = 3;
 const NSNormalWindowLevel: NSInteger = 0;
 
@@ -608,23 +617,26 @@ fn impKeyUp(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     if (ivarPtr(self)) |zp| zpugl_on_key(zp, false, time, p.x, p.y, keycode, k.key, modsFromFlags(flags));
 }
 
+/// Left and right share one modifier flag, the device bits tell them apart. Synthetic events may lack them, then the flag counts.
 fn impFlagsChanged(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     const ev = objFromId(event);
     const flags = ev.msgSend(NSUInteger, "modifierFlags", .{});
     const keycode = ev.msgSend(u16, "keyCode", .{});
-    const mask: NSUInteger, const key: u32 = switch (keycode) {
-        0x38 => .{ NSEventModifierFlagShift, 0xE051 },
-        0x3C => .{ NSEventModifierFlagShift, 0xE052 },
-        0x3B => .{ NSEventModifierFlagControl, 0xE053 },
-        0x3E => .{ NSEventModifierFlagControl, 0xE054 },
-        0x3A => .{ NSEventModifierFlagOption, 0xE055 },
-        0x3D => .{ NSEventModifierFlagOption, 0xE056 },
-        0x37 => .{ NSEventModifierFlagCommand, 0xE057 },
-        0x36 => .{ NSEventModifierFlagCommand, 0xE058 },
-        0x39 => .{ NSEventModifierFlagCapsLock, 0xE047 },
+    const mask: NSUInteger, const own: NSUInteger, const other: NSUInteger, const key: u32 = switch (keycode) {
+        0x38 => .{ NSEventModifierFlagShift, NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK, 0xE051 },
+        0x3C => .{ NSEventModifierFlagShift, NX_DEVICERSHIFTKEYMASK, NX_DEVICELSHIFTKEYMASK, 0xE052 },
+        0x3B => .{ NSEventModifierFlagControl, NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK, 0xE053 },
+        0x3E => .{ NSEventModifierFlagControl, NX_DEVICERCTLKEYMASK, NX_DEVICELCTLKEYMASK, 0xE054 },
+        0x3A => .{ NSEventModifierFlagOption, NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK, 0xE055 },
+        0x3D => .{ NSEventModifierFlagOption, NX_DEVICERALTKEYMASK, NX_DEVICELALTKEYMASK, 0xE056 },
+        0x37 => .{ NSEventModifierFlagCommand, NX_DEVICELCMDKEYMASK, NX_DEVICERCMDKEYMASK, 0xE057 },
+        0x36 => .{ NSEventModifierFlagCommand, NX_DEVICERCMDKEYMASK, NX_DEVICELCMDKEYMASK, 0xE058 },
+        0x39 => .{ NSEventModifierFlagCapsLock, 0, 0, 0xE047 },
         else => return,
     };
-    const press = flags & mask != 0;
+    const held = flags & mask != 0;
+    const sided = flags & (own | other) != 0;
+    const press = if (held and sided) flags & own != 0 else held;
     const zp = ivarPtr(self) orelse return;
     const p = eventPoint(self, ev);
     zpugl_on_key(zp, press, ev.msgSend(NSTimeInterval, "timestamp", .{}), p.x, p.y, keycode, key, modsFromFlags(flags));
