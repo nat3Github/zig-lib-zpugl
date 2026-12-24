@@ -427,6 +427,7 @@ pub const XIM = *opaque {};
 pub const XIC = *opaque {};
 const XIMPreeditNothing: c_long = 0x0008;
 const XIMStatusNothing: c_long = 0x0400;
+pub extern fn XSetLocaleModifiers(modifiers: ?[*:0]const u8) ?[*:0]const u8;
 pub extern fn XOpenIM(display: *Display, db: ?*anyopaque, res_name: ?[*:0]u8, res_class: ?[*:0]u8) ?XIM;
 pub extern fn XCloseIM(im: XIM) c_int;
 pub extern fn XCreateIC(im: XIM, ...) ?XIC;
@@ -635,7 +636,12 @@ fn getOrInitWorldImpl(world: *root.World) !*WorldImpl {
         .screen = XDefaultScreen(display),
     };
     _ = XkbSetDetectableAutoRepeat(display, 1, null);
-    impl.xim = XOpenIM(display, null, null, null);
+    // XMODIFIERS names the input method server, "@im=" is the method built into libX11.
+    _ = XSetLocaleModifiers("");
+    impl.xim = XOpenIM(display, null, null, null) orelse builtin_im: {
+        _ = XSetLocaleModifiers("@im=");
+        break :builtin_im XOpenIM(display, null, null, null);
+    };
     world.impl = impl;
     return impl;
 }
