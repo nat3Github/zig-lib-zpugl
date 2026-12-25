@@ -825,7 +825,8 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
                     .button = button,
                 } };
             // Scroll wheel: button 4/5/6/7
-            if (xev.button.button >= 4 and xev.button.button <= 7 and xev.type == ButtonPress) {
+            if (xev.button.button >= 4 and xev.button.button <= 7) {
+                if (xev.type == ButtonRelease) return;
                 const dir: root.ScrollDirection = switch (xev.button.button) {
                     4 => .up,
                     5 => .down,
