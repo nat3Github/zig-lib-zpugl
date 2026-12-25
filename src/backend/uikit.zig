@@ -37,10 +37,7 @@ var world_ref: ?*root.World = null;
 var start_time: f64 = 0;
 var touch_slots: [10]c.id = @splat(null);
 var clipboard_buf: std.ArrayList(u8) = .empty;
-var client_queue: std.ArrayList(PendingClient) = .empty;
 var keyboard_frame: CGRect = .{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 0, .height = 0 } };
-
-const PendingClient = struct { view: ?*root.View, data1: usize, data2: usize };
 
 var view_class: ?objc.Class = null;
 var container_class: ?objc.Class = null;
@@ -126,6 +123,7 @@ fn impLayoutSubviews(self: c.id, sel: c.SEL) callconv(.c) void {
     view.size_hints[@backingInt(root.SizeHint.current_size)] = .{ .width = w, .height = h };
     dispatch(view, .{ .configure = .{ .x = 0, .y = 0, .width = w, .height = h, .style = view.style, .insets = insets } });
     dispatch(view, .{ .expose = .{ .x = 0, .y = 0, .width = w, .height = h } });
+    if (zigView(self)) |shown| syncFocus(shown);
 }
 
 fn impKeyboard(self: c.id, _: c.SEL, note: c.id) callconv(.c) void {
@@ -404,6 +402,11 @@ fn impKeyWindow(self: c.id, _: c.SEL, _: c.id) callconv(.c) void {
     if (zigView(self)) |view| syncFocus(view);
 }
 
+fn impDidMoveToWindow(self: c.id, _: c.SEL) callconv(.c) void {
+    obj(self).msgSendSuper(cls("UIView"), void, "didMoveToWindow", .{});
+    if (zigView(self)) |view| syncFocus(view);
+}
+
 fn impDidFinishLaunching(_: c.id, _: c.SEL, _: c.id, _: c.id) callconv(.c) bool {
     return true;
 }
@@ -451,6 +454,8 @@ fn registerClasses() void {
     std.debug.assert(v.addMethod("safeAreaInsetsDidChange", impSetNeedsLayout));
     std.debug.assert(v.addMethod("zpuglKeyboard:", impKeyboard));
     std.debug.assert(v.addMethod("zpuglKeyWindow:", impKeyWindow));
+    std.debug.assert(v.addMethod("didMoveToWindow", impDidMoveToWindow));
+    std.debug.assert(v.addMethod("zpuglClient:", impClient));
     std.debug.assert(v.addMethod("canBecomeFirstResponder", impYes));
     std.debug.assert(v.addMethod("resignFirstResponder", impResignFirstResponder));
     std.debug.assert(v.addMethod("hasText", impYes));
@@ -558,9 +563,6 @@ pub fn destroyView(view: *root.View) void {
     defer objc_autoreleasePoolPop(pool);
     const v = uiView(view) orelse return;
     const window = ownedWindow(view);
-    for (client_queue.items) |*p| if (p.view == view) {
-        p.view = null;
-    };
     setZigView(v.value, null);
     held_enter = null;
     held_backspace = null;
@@ -604,11 +606,9 @@ pub fn update(world: *root.World, timeout: f64) root.Status {
     if (world.type == .module) return .success;
     const pool = objc_autoreleasePoolPush();
     defer objc_autoreleasePoolPop(pool);
-    const wait = if (client_queue.items.len > 0) 0 else timeout;
-    if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait, 1) == kCFRunLoopRunHandledSource) {
+    if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, timeout, 1) == kCFRunLoopRunHandledSource) {
         while (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, 1) == kCFRunLoopRunHandledSource) {}
     }
-    dispatchClients();
     var i: usize = 0;
     while (i < world.views.items.len) : (i += 1) {
         if (uiView(world.views.items[i])) |v| v.msgSend(void, "layoutIfNeeded", .{});
@@ -616,15 +616,20 @@ pub fn update(world: *root.World, timeout: f64) root.Status {
     return .success;
 }
 
-fn dispatchClients() void {
-    const n = client_queue.items.len;
-    for (0..n) |i| {
-        const p = client_queue.items[i];
-        if (p.view) |v| dispatch(v, .{ .client = .{ .data1 = p.data1, .data2 = p.data2 } });
-    }
-    const rest = client_queue.items[n..];
-    std.mem.copyForwards(PendingClient, client_queue.items[0..rest.len], rest);
-    client_queue.shrinkRetainingCapacity(rest.len);
+fn impClient(self: c.id, _: c.SEL, data: c.id) callconv(.c) void {
+    const view = zigView(self) orelse return;
+    var d: [2]usize = undefined;
+    for (&d, 0..) |*x, i| x.* = obj(data).msgSend(objc.Object, "objectAtIndex:", .{i}).msgSend(usize, "unsignedLongValue", .{});
+    dispatch(view, .{ .client = .{ .data1 = d[0], .data2 = d[1] } });
+}
+
+fn sendClient(v: objc.Object, data: [2]usize) void {
+    const pool = objc_autoreleasePoolPush();
+    defer objc_autoreleasePoolPop(pool);
+    var numbers: [2]c.id = undefined;
+    for (&numbers, data) |*n, x| n.* = cls("NSNumber").msgSend(c.id, "numberWithUnsignedLong:", .{x});
+    const array = cls("NSArray").msgSend(c.id, "arrayWithObjects:count:", .{ @as([*]const c.id, &numbers), @as(usize, 2) });
+    v.msgSend(void, "performSelectorOnMainThread:withObject:waitUntilDone:", .{ objc.sel("zpuglClient:"), array, false });
 }
 
 pub fn getTime(_: *root.World) f64 {
@@ -639,9 +644,9 @@ pub fn getScaleFactor(view: *root.View) f64 {
 }
 
 pub fn sendEvent(view: *root.View, event: *const root.Event) root.Status {
-    if (view.handle == null) return .bad_call;
+    const v = uiView(view) orelse return .bad_call;
     switch (event.*) {
-        .client => |cl| client_queue.append(view.world.allocator, .{ .view = view, .data1 = cl.data1, .data2 = cl.data2 }) catch return .no_memory,
+        .client => |cl| sendClient(v, .{ cl.data1, cl.data2 }),
         else => return .unsupported,
     }
     return .success;
@@ -742,8 +747,6 @@ pub fn deinitWorld(world: *root.World) void {
     if (world_ref == world) world_ref = null;
     clipboard_buf.deinit(world.allocator);
     clipboard_buf = .empty;
-    client_queue.deinit(world.allocator);
-    client_queue = .empty;
 }
 
 pub fn getNativeWorld(_: *root.World) ?*anyopaque {
