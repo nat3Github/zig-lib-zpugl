@@ -2301,6 +2301,7 @@ export fn zpugl_mac_stop_text_input(native: usize) void {
     if (ctx_id == null) return;
     const ctx: objc.Object = .{ .value = ctx_id };
     ctx.msgSend(void, "discardMarkedText", .{});
+    impUnmarkText(@ptrFromInt(native), undefined);
     ctx.msgSend(void, "deactivate", .{});
     ctx.release();
     // Clear the ivar: start_text_input reuses a non-null context, and
