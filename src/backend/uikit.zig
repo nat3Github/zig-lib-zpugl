@@ -227,10 +227,125 @@ fn impTouchesEnded(self: c.id, _: c.SEL, set: c.id, _: c.id) callconv(.c) void {
     touches(self, set, .end);
 }
 
+const HeldKey = struct { event: root.KeyEvent, typed: bool = false };
+var held_enter: ?HeldKey = null;
+var held_backspace: ?HeldKey = null;
+var forwarding_presses = false;
+
+fn heldKey(key: u32) ?*?HeldKey {
+    return switch (key) {
+        @backingInt(root.Key.enter), @backingInt(root.Key.pad_enter) => &held_enter,
+        @backingInt(root.Key.backspace) => &held_backspace,
+        else => null,
+    };
+}
+
 fn keyTap(view: *root.View, key: root.Key) void {
+    if (heldKey(@backingInt(key)).?.*) |*held| {
+        defer held.typed = true;
+        if (held.typed) dispatch(view, .{ .key_press = held.event });
+        return;
+    }
     const ke: root.KeyEvent = .{ .time = getTime(view.world), .x = 0, .y = 0, .root_x = 0, .root_y = 0, .state = .{}, .keycode = 0, .key = @backingInt(key) };
     dispatch(view, .{ .key_press = ke });
     dispatch(view, .{ .key_release = ke });
+}
+
+fn mapKey(usage: NSInteger, characters: []const u8) u32 {
+    const K = root.Key;
+    return switch (usage) {
+        0x28 => @backingInt(K.enter),
+        0x29 => @backingInt(K.escape),
+        0x2A => @backingInt(K.backspace),
+        0x2B => @backingInt(K.tab),
+        0x39 => @backingInt(K.caps_lock),
+        0x3A...0x45 => @backingInt(K.f1) + @as(u32, @intCast(usage - 0x3A)),
+        0x46 => @backingInt(K.print_screen),
+        0x47 => @backingInt(K.scroll_lock),
+        0x48 => @backingInt(K.pause),
+        0x49 => @backingInt(K.insert),
+        0x4A => @backingInt(K.home),
+        0x4B => @backingInt(K.page_up),
+        0x4C => @backingInt(K.delete),
+        0x4D => @backingInt(K.end),
+        0x4E => @backingInt(K.page_down),
+        0x4F => @backingInt(K.right),
+        0x50 => @backingInt(K.left),
+        0x51 => @backingInt(K.down),
+        0x52 => @backingInt(K.up),
+        0x53 => @backingInt(K.num_lock),
+        0x54 => @backingInt(K.pad_divide),
+        0x55 => @backingInt(K.pad_multiply),
+        0x56 => @backingInt(K.pad_subtract),
+        0x57 => @backingInt(K.pad_add),
+        0x58 => @backingInt(K.pad_enter),
+        0x59...0x61 => @backingInt(K.pad_1) + @as(u32, @intCast(usage - 0x59)),
+        0x62 => @backingInt(K.pad_0),
+        0x63 => @backingInt(K.pad_decimal),
+        0x65, 0x76 => @backingInt(K.menu),
+        0x67 => @backingInt(K.pad_equal),
+        0xE0 => @backingInt(K.ctrl_l),
+        0xE1 => @backingInt(K.shift_l),
+        0xE2 => @backingInt(K.alt_l),
+        0xE3 => @backingInt(K.super_l),
+        0xE4 => @backingInt(K.ctrl_r),
+        0xE5 => @backingInt(K.shift_r),
+        0xE6 => @backingInt(K.alt_r),
+        0xE7 => @backingInt(K.super_r),
+        else => {
+            var it = (std.unicode.Utf8View.init(characters) catch return 0).iterator();
+            const char = it.nextCodepoint() orelse return 0;
+            return if (char < 0x80) std.ascii.toLower(@intCast(char)) else char;
+        },
+    };
+}
+
+fn keyPresses(view: *root.View, set: c.id, down: bool) void {
+    const all = obj(set).msgSend(objc.Object, "allObjects", .{});
+    for (0..all.msgSend(NSUInteger, "count", .{})) |i| {
+        const key = obj(all.msgSend(objc.Object, "objectAtIndex:", .{i}).msgSend(c.id, "key", .{}) orelse continue);
+        const usage = key.msgSend(NSInteger, "keyCode", .{});
+        const characters = std.mem.span(key.msgSend(objc.Object, "charactersIgnoringModifiers", .{}).msgSend([*:0]const u8, "UTF8String", .{}));
+        const code = mapKey(usage, characters);
+        const flags = key.msgSend(NSInteger, "modifierFlags", .{});
+        const ke: root.KeyEvent = .{ .time = getTime(view.world), .x = 0, .y = 0, .root_x = 0, .root_y = 0, .state = .{
+            .caps_lock = flags & (1 << 16) != 0,
+            .shift = flags & (1 << 17) != 0,
+            .ctrl = flags & (1 << 18) != 0,
+            .alt = flags & (1 << 19) != 0,
+            .super = flags & (1 << 20) != 0,
+        }, .keycode = @intCast(usage), .key = code };
+        if (heldKey(code)) |held| held.* = if (down) .{ .event = ke } else null;
+        dispatch(view, if (down) .{ .key_press = ke } else .{ .key_release = ke });
+    }
+}
+
+fn Presses(comptime super: [:0]const u8, comptime method: [:0]const u8, comptime down: bool) type {
+    return struct {
+        fn imp(self: c.id, _: c.SEL, set: c.id, event: c.id) callconv(.c) void {
+            const outer = forwarding_presses;
+            if (!outer) if (pressTarget(self)) |view| keyPresses(view, set, down);
+            forwarding_presses = true;
+            defer forwarding_presses = outer;
+            obj(self).msgSendSuper(cls(super), void, method, .{ set, event });
+        }
+    };
+}
+
+fn pressTarget(self: c.id) ?*root.View {
+    if (!obj(self).msgSend(bool, "isKindOfClass:", .{controller_class.?})) return zigView(self);
+    const subviews = obj(self).msgSend(objc.Object, "view", .{}).msgSend(objc.Object, "subviews", .{});
+    return zigView(subviews.msgSend(c.id, "firstObject", .{}) orelse return null);
+}
+
+fn addPresses(class: objc.Class, comptime super: [:0]const u8) void {
+    inline for (.{ .{ "pressesBegan:withEvent:", true }, .{ "pressesEnded:withEvent:", false }, .{ "pressesCancelled:withEvent:", false } }) |m|
+        std.debug.assert(class.addMethod(m[0], Presses(super, m[0], m[1]).imp));
+}
+
+fn focusController(view: *root.View) void {
+    const window = ownedWindow(view) orelse return;
+    _ = window.msgSend(objc.Object, "rootViewController", .{}).msgSend(bool, "becomeFirstResponder", .{});
 }
 
 fn impInsertText(self: c.id, _: c.SEL, text: c.id) callconv(.c) void {
@@ -345,6 +460,7 @@ fn registerClasses() void {
     std.debug.assert(v.addMethod("touchesMoved:withEvent:", impTouchesMoved));
     std.debug.assert(v.addMethod("touchesEnded:withEvent:", impTouchesEnded));
     std.debug.assert(v.addMethod("touchesCancelled:withEvent:", impTouchesEnded));
+    addPresses(v, "UIView");
     if (c.objc_getProtocol("UIKeyInput")) |p| _ = c.class_addProtocol(v.value, p);
     objc.registerClassPair(v);
     view_class = v;
@@ -359,6 +475,8 @@ fn registerClasses() void {
     _ = vc.addIvar("closeWindow");
     std.debug.assert(vc.addMethod("viewWillAppear:", impViewWillAppear));
     std.debug.assert(vc.addMethod("viewDidAppear:", impViewDidAppear));
+    std.debug.assert(vc.addMethod("canBecomeFirstResponder", impYes));
+    addPresses(vc, "UIViewController");
     objc.registerClassPair(vc);
     controller_class = vc;
 
@@ -444,6 +562,8 @@ pub fn destroyView(view: *root.View) void {
         p.view = null;
     };
     setZigView(v.value, null);
+    held_enter = null;
+    held_backspace = null;
     notificationCenter().msgSend(void, "removeObserver:", .{v});
     v.msgSend(void, "removeFromSuperview", .{});
     v.release();
@@ -460,6 +580,7 @@ pub fn showView(view: *root.View, _: root.ShowCommand) root.Status {
     const v = uiView(view) orelse return .bad_call;
     if (ownedWindow(view)) |w| w.msgSend(void, "makeKeyAndVisible", .{});
     v.msgSend(void, "setHidden:", .{false});
+    if (!v.msgSend(bool, "isFirstResponder", .{})) focusController(view);
     view.visible = true;
     common.dispatchStyle(view, true, false);
     common.dispatchOccluded(view, !world_visible);
@@ -563,6 +684,7 @@ pub fn stopTextInput(view: *root.View) root.Status {
     defer objc_autoreleasePoolPop(pool);
     const v = uiView(view) orelse return .bad_call;
     _ = v.msgSend(bool, "resignFirstResponder", .{});
+    focusController(view);
     return .success;
 }
 
