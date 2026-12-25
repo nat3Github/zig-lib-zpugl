@@ -458,7 +458,7 @@ fn impOtherMouseDragged(self: c.id, _: c.SEL, ev: c.id) callconv(.c) void {
 fn impScrollWheel(self: c.id, _: c.SEL, event: c.id) callconv(.c) void {
     const ev = objFromId(event);
     const p = eventPoint(self, ev);
-    const div: CGFloat = if (ev.msgSend(bool, "hasPreciseScrollingDeltas", .{})) 20 else 1;
+    const div: CGFloat = if (ev.msgSend(bool, "hasPreciseScrollingDeltas", .{})) 80 else 1;
     const dx = ev.msgSend(CGFloat, "scrollingDeltaX", .{}) / div;
     const dy = ev.msgSend(CGFloat, "scrollingDeltaY", .{}) / div;
     const time = ev.msgSend(NSTimeInterval, "timestamp", .{});

@@ -264,6 +264,7 @@ pub const MotionEvent = struct {
     state: Mods,
 };
 
+/// dx and dy count wheel notches, trackpads give fractions (macOS: 80 points of precise delta are one notch).
 pub const ScrollEvent = struct {
     flags: EventFlags = .{},
     time: f64,
