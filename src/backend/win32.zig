@@ -531,6 +531,7 @@ pub const ViewImpl = struct {
     cursor: HCURSOR = null,
     text_edit: HWND = null,
     text_active: bool = false,
+    focused: bool = false,
     mouse_tracked: bool = false,
     fullscreen: ?struct { style: DWORD, placement: WINDOWPLACEMENT } = null,
 };
@@ -549,9 +550,7 @@ fn editProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.win
         WM_KEYDOWN...WM_SYSDEADCHAR => return wndProc(parent, msg, wParam, lParam),
         WM_GETDLGCODE => return DLGC_WANT_KEYS,
         WM_IME_STARTCOMPOSITION...WM_IME_COMPOSITION, WM_IME_SETCONTEXT...WM_IME_KEYUP => return DefWindowProcW(hwnd, msg, wParam, lParam),
-        WM_SETFOCUS, WM_KILLFOCUS => if (@as(HWND, @ptrFromInt(wParam)) != parent) {
-            _ = common.dispatchEvent(view, &if (msg == WM_SETFOCUS) root.Event{ .focus_in = .{ .mode = .normal } } else root.Event{ .focus_out = .{ .mode = .normal } });
-        },
+        WM_SETFOCUS, WM_KILLFOCUS => syncFocus(view),
         else => {},
     }
     return CallWindowProcW(edit_proc_orig, hwnd, msg, wParam, lParam);
@@ -567,6 +566,16 @@ fn focusView(view: *root.View) void {
     const top = GetAncestor(target, GA_ROOT) orelse target;
     if (GetActiveWindow() != top) _ = SetActiveWindow(top);
     if (GetFocus() != target) _ = SetFocus(target);
+    syncFocus(view);
+}
+
+/// While another thread attaches its input to ours, WM_KILLFOCUS comes late, after the focus is back, and WM_SETFOCUS can be missing.
+fn syncFocus(view: *root.View) void {
+    const vi = getOrInitViewImpl(view) orelse return;
+    const focused = hasFocus(view);
+    if (vi.focused == focused) return;
+    vi.focused = focused;
+    _ = common.dispatchEvent(view, &if (focused) root.Event{ .focus_in = .{ .mode = .normal } } else root.Event{ .focus_out = .{ .mode = .normal } });
 }
 
 fn ensureTextEdit(view: *root.View, vi: *ViewImpl) void {
@@ -958,11 +967,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
             return 0;
         },
         WM_SETFOCUS, WM_KILLFOCUS => {
-            const other: HWND = @ptrFromInt(wParam);
-            const edit = if (getOrInitViewImpl(view)) |vi| vi.text_edit else null;
-            if (edit == null or other != edit) {
-                _ = common.dispatchEvent(view, &if (msg == WM_SETFOCUS) root.Event{ .focus_in = .{ .mode = .normal } } else root.Event{ .focus_out = .{ .mode = .normal } });
-            }
+            syncFocus(view);
             return 0;
         },
         WM_GETDLGCODE => return DLGC_WANT_KEYS,
