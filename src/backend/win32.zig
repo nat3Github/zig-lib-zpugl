@@ -128,11 +128,15 @@ const WM_RBUTTONUP = 0x0205;
 const WM_MBUTTONDOWN = 0x0207;
 const WM_MBUTTONUP = 0x0208;
 const WM_MOUSEWHEEL = 0x020A;
+const WM_XBUTTONDOWN = 0x020B;
+const WM_XBUTTONUP = 0x020C;
 const WM_MOUSEHWHEEL = 0x020E;
 const WM_MOUSELEAVE = 0x02A3;
 const MK_LBUTTON: WPARAM = 0x0001;
 const MK_RBUTTON: WPARAM = 0x0002;
 const MK_MBUTTON: WPARAM = 0x0010;
+const MK_XBUTTON1: WPARAM = 0x0020;
+const MK_XBUTTON2: WPARAM = 0x0040;
 const WM_SETCURSOR = 0x0020;
 const HTCLIENT = 1;
 const WM_TIMER = 0x0113;
@@ -962,12 +966,12 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
             return 0;
         },
         WM_GETDLGCODE => return DLGC_WANT_KEYS,
-        WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN => {
+        WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN => {
             const btn: u32 = switch (msg) {
                 WM_LBUTTONDOWN => 0,
                 WM_MBUTTONDOWN => 2,
                 WM_RBUTTONDOWN => 1,
-                else => 0,
+                else => if ((wParam >> 16) & 0xFFFF == 1) 3 else 4,
             };
             const x: f64 = @floatFromInt(@as(i16, @bitCast(@as(u16, @intCast(lParam & 0xFFFF)))));
             const y: f64 = @floatFromInt(@as(i16, @bitCast(@as(u16, @intCast((lParam >> 16) & 0xFFFF)))));
@@ -982,18 +986,18 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
                 .state = mods,
                 .button = btn,
             } });
-            return 0;
+            return @intFromBool(btn > 2);
         },
-        WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP => {
+        WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP, WM_XBUTTONUP => {
             const btn: u32 = switch (msg) {
                 WM_LBUTTONUP => 0,
                 WM_MBUTTONUP => 2,
                 WM_RBUTTONUP => 1,
-                else => 0,
+                else => if ((wParam >> 16) & 0xFFFF == 1) 3 else 4,
             };
             const x: f64 = @floatFromInt(@as(i16, @bitCast(@as(u16, @intCast(lParam & 0xFFFF)))));
             const y: f64 = @floatFromInt(@as(i16, @bitCast(@as(u16, @intCast((lParam >> 16) & 0xFFFF)))));
-            if (wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON) == 0) _ = ReleaseCapture();
+            if (wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2) == 0) _ = ReleaseCapture();
             _ = common.dispatchEvent(view, &root.Event{ .button_release = .{
                 .time = now,
                 .x = x,
@@ -1003,7 +1007,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.wina
                 .state = mods,
                 .button = btn,
             } });
-            return 0;
+            return @intFromBool(btn > 2);
         },
         WM_SETCURSOR => {
             if (lParam & 0xFFFF == HTCLIENT) {

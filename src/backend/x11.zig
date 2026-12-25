@@ -797,33 +797,7 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
             if (xev.type == ButtonPress and xev.button.button <= 3 and view.parent != 0) {
                 _ = XSetInputFocus(display, @intCast(win_id), RevertToParent, xev.button.time);
             }
-            const button: u32 = switch (xev.button.button) {
-                1 => 0, // left → 0
-                2 => 2, // middle → 2
-                3 => 1, // right → 1
-                else => xev.button.button - 1,
-            };
             const t: f64 = @as(f64, @floatFromInt(xev.button.time)) / 1000.0;
-            const ev = if (xev.type == ButtonPress)
-                root.Event{ .button_press = .{
-                    .time = t,
-                    .x = @floatFromInt(xev.button.x),
-                    .y = @floatFromInt(xev.button.y),
-                    .root_x = @floatFromInt(xev.button.x_root),
-                    .root_y = @floatFromInt(xev.button.y_root),
-                    .state = stateMods(xev.button.state),
-                    .button = button,
-                } }
-            else
-                root.Event{ .button_release = .{
-                    .time = t,
-                    .x = @floatFromInt(xev.button.x),
-                    .y = @floatFromInt(xev.button.y),
-                    .root_x = @floatFromInt(xev.button.x_root),
-                    .root_y = @floatFromInt(xev.button.y_root),
-                    .state = stateMods(xev.button.state),
-                    .button = button,
-                } };
             // Scroll wheel: button 4/5/6/7
             if (xev.button.button >= 4 and xev.button.button <= 7) {
                 if (xev.type == ButtonRelease) return;
@@ -850,6 +824,32 @@ fn processEvent(world: *root.World, impl: *WorldImpl, xev: *XEvent) void {
                 _ = common.dispatchEvent(view, &sev);
                 return;
             }
+            const button: u32 = switch (xev.button.button) {
+                1 => 0, // left → 0
+                2 => 2, // middle → 2
+                3 => 1, // right → 1
+                else => xev.button.button - 5,
+            };
+            const ev = if (xev.type == ButtonPress)
+                root.Event{ .button_press = .{
+                    .time = t,
+                    .x = @floatFromInt(xev.button.x),
+                    .y = @floatFromInt(xev.button.y),
+                    .root_x = @floatFromInt(xev.button.x_root),
+                    .root_y = @floatFromInt(xev.button.y_root),
+                    .state = stateMods(xev.button.state),
+                    .button = button,
+                } }
+            else
+                root.Event{ .button_release = .{
+                    .time = t,
+                    .x = @floatFromInt(xev.button.x),
+                    .y = @floatFromInt(xev.button.y),
+                    .root_x = @floatFromInt(xev.button.x_root),
+                    .root_y = @floatFromInt(xev.button.y_root),
+                    .state = stateMods(xev.button.state),
+                    .button = button,
+                } };
             _ = common.dispatchEvent(view, &ev);
         },
         MotionNotify => {
